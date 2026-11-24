@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
+using PharmacyManagement.Common.Middleware;
 using PharmacyManagement.Common.Security;
 using SaleReportService.Data;
 using SaleReportService.Repositories;
@@ -46,31 +47,40 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "Database connection string 'ConnectionStrings:DefaultConnection' is missing for SaleReportService. " +
+        "Configure SQL Server 2022 connection string via appsettings, User Secrets, or Environment Variables.");
+}
+
 builder.Services.AddDbContext<SaleReportDbContext>(options =>
 {
-    if (!string.IsNullOrEmpty(connectionString))
+    options.UseSqlServer(connectionString, sqlOptions =>
     {
-        options.UseSqlServer(connectionString, sqlOptions =>
-        {
-            sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        });
-    }
-    else
-    {
-        options.UseInMemoryDatabase("Pharmacy_SaleReportDB");
-    }
+        sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+    });
 });
 
 builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
+InternalServiceConstants.ValidateInternalServiceKeyConfigured(builder.Configuration);
 
 // Register Repositories and Services
 builder.Services.AddScoped<ISaleReportRepository, SaleReportRepository>();
+builder.Services.AddScoped<ISaleReportService, SaleReportServiceClass>();
 
-// Register typed HttpClient for OrderService communication
+// Register typed HttpClients for OrderService and InventoryService communication
 var orderServiceUrl = builder.Configuration["ServiceUrls:OrderService"] ?? "http://localhost:5003";
-builder.Services.AddHttpClient<ISaleReportService, SaleReportServiceClass>(client =>
+builder.Services.AddHttpClient<IOrderReportClient, OrderReportClient>(client =>
 {
     client.BaseAddress = new Uri(orderServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+
+var inventoryServiceUrl = builder.Configuration["ServiceUrls:InventoryService"] ?? "http://localhost:5002";
+builder.Services.AddHttpClient<IInventoryReportClient, InventoryReportClient>(client =>
+{
+    client.BaseAddress = new Uri(inventoryServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(10);
 });
 
@@ -109,6 +119,8 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UsePharmacyExceptionHandling();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -120,6 +132,18 @@ app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy", service = "SaleReportService", timestamp = DateTime.UtcNow }));
+app.MapGet("/health/ready", async (SaleReportDbContext db, CancellationToken ct) =>
+{
+    bool canConnect = await db.Database.CanConnectAsync(ct);
+    return canConnect
+        ? Results.Ok(new { status = "Ready", service = "SaleReportService", database = "Connected", timestamp = DateTime.UtcNow })
+        : Results.Json(new { status = "NotReady", service = "SaleReportService", database = "Disconnected", timestamp = DateTime.UtcNow },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }

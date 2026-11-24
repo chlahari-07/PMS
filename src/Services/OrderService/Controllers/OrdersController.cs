@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using OrderService.DTOs;
 using OrderService.Services;
 using PharmacyManagement.Common.Models;
+using PharmacyManagement.Common.Security;
 
 namespace OrderService.Controllers;
 
@@ -34,10 +35,10 @@ public class OrdersController : ControllerBase
             return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Validation error", errors));
         }
 
-        int doctorId = ExtractDoctorId(dto.DoctorId);
+        int doctorId = ExtractDoctorId(null);
         if (doctorId <= 0)
         {
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
         }
 
         var result = await _orderService.CreateOrderAsync(doctorId, dto);
@@ -61,10 +62,10 @@ public class OrdersController : ControllerBase
             return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Validation error", errors));
         }
 
-        int doctorId = ExtractDoctorId(dto.DoctorId);
+        int doctorId = ExtractDoctorId(null);
         if (doctorId <= 0)
         {
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
         }
 
         var result = await _orderService.AddToCartAsync(doctorId, dto);
@@ -110,11 +111,12 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Track order status and details by Order ID (Doctor can view own order, Admin can view any)
+    /// Track order status and details by Order ID (Doctor can view own order, Admin or internal services can view any)
     /// </summary>
-    [Authorize]
+    [InternalOrAuthenticatedAuthorize]
     [HttpGet("{id:int}")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetOrderById(int id)
@@ -122,24 +124,28 @@ public class OrdersController : ControllerBase
         var result = await _orderService.GetOrderByIdAsync(id);
         if (!result.Success || result.Data == null) return NotFound(result);
 
-        // Ownership check: Doctor can only access their own order
-        var userRole = User.FindFirstValue(ClaimTypes.Role);
-        int currentUserId = ExtractDoctorId(null);
-
-        if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
-            result.Data.DoctorID != currentUserId)
+        bool isInternalCall = HttpContext.Items.ContainsKey(InternalServiceConstants.IsInternalCallItemKey);
+        if (!isInternalCall)
         {
-            return StatusCode(StatusCodes.Status403Forbidden,
-                ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only view orders placed by yourself."));
+            // Ownership check: Doctor can only access their own order
+            var userRole = User.FindFirstValue(ClaimTypes.Role);
+            int currentUserId = ExtractDoctorId(null);
+
+            if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
+                result.Data.DoctorID != currentUserId)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only view orders placed by yourself."));
+            }
         }
 
         return Ok(result);
     }
 
     /// <summary>
-    /// View doctor orders placed by all doctors (Admin only)
+    /// View doctor orders placed by all doctors (Admin or internal service callers such as SaleReportService)
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAllOrders()
@@ -163,16 +169,22 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Verify an order after validating it (Admin only)
+    /// Verify an order after validating it (Admin or internal service callers such as PaymentService)
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpPut("{id:int}/verify")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> VerifyOrder(int id)
     {
         var result = await _orderService.VerifyOrderAsync(id);
-        if (!result.Success) return BadRequest(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(result)
+                : BadRequest(result);
+        }
         return Ok(result);
     }
 
@@ -183,10 +195,16 @@ public class OrdersController : ControllerBase
     [HttpPut("{id:int}/pickup")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> MarkOrderAsPickedUp(int id)
     {
         var result = await _orderService.MarkOrderAsPickedUpAsync(id);
-        if (!result.Success) return BadRequest(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(result)
+                : BadRequest(result);
+        }
         return Ok(result);
     }
 
@@ -233,16 +251,28 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Update order status manually (Admin only)
+    /// Update order status manually following workflow rules (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPut("{id:int}/status")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateOrderStatus(int id, [FromBody] UpdateOrderStatusDto dto)
     {
+        if (dto == null || !ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Validation error", errors));
+        }
+
         var result = await _orderService.UpdateOrderStatusAsync(id, dto.Status);
-        if (!result.Success) return BadRequest(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(result)
+                : BadRequest(result);
+        }
         return Ok(result);
     }
 

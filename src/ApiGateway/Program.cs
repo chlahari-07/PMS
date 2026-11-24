@@ -6,6 +6,11 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
 
+builder.Services.AddHttpClient("ReadinessProbe", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(3);
+});
+
 // Add Swagger / OpenAPI for API Gateway
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -60,15 +65,83 @@ app.MapGet("/health/live", () => Results.Ok(new
     timestamp = DateTime.UtcNow
 }));
 
-app.MapGet("/health/ready", () => Results.Ok(new
+app.MapGet("/health/ready", async (IConfiguration configuration, IHttpClientFactory httpClientFactory, CancellationToken cancellationToken) =>
 {
-    status = "Ready",
-    service = "ApiGateway",
-    routingLayer = "YARP",
-    timestamp = DateTime.UtcNow
-}));
+    var clustersSection = configuration.GetSection("ReverseProxy:Clusters");
+    var downstreamTargets = clustersSection.GetChildren()
+        .Select(cluster => new
+        {
+            ClusterId = cluster.Key,
+            Address = cluster.GetSection("Destinations")
+                .GetChildren()
+                .Select(d => d["Address"])
+                .FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+        })
+        .Where(t => !string.IsNullOrWhiteSpace(t.Address))
+        .ToList();
+
+    if (!downstreamTargets.Any())
+    {
+        return Results.Json(new
+        {
+            status = "NotReady",
+            service = "ApiGateway",
+            routingLayer = "YARP",
+            error = "No downstream clusters configured.",
+            timestamp = DateTime.UtcNow
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    var client = httpClientFactory.CreateClient("ReadinessProbe");
+    var probeTasks = downstreamTargets.Select(async target =>
+    {
+        var baseUri = target.Address!.TrimEnd('/');
+        try
+        {
+            using var response = await client.GetAsync($"{baseUri}/health/ready", cancellationToken);
+            bool isReady = response.IsSuccessStatusCode;
+            return new
+            {
+                service = target.ClusterId,
+                address = baseUri,
+                ready = isReady,
+                statusCode = (int)response.StatusCode,
+                detail = isReady ? "Ready" : $"Returned HTTP {(int)response.StatusCode}"
+            };
+        }
+        catch (Exception ex)
+        {
+            return new
+            {
+                service = target.ClusterId,
+                address = baseUri,
+                ready = false,
+                statusCode = 0,
+                detail = ex.Message
+            };
+        }
+    });
+
+    var results = await Task.WhenAll(probeTasks);
+    bool allReady = results.All(r => r.ready);
+
+    var payload = new
+    {
+        status = allReady ? "Ready" : "NotReady",
+        service = "ApiGateway",
+        routingLayer = "YARP",
+        timestamp = DateTime.UtcNow,
+        downstreamServices = results
+    };
+
+    return allReady
+        ? Results.Ok(payload)
+        : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+});
 
 // Map YARP Reverse Proxy routes
 app.MapReverseProxy();
 
 app.Run();
+
+public partial class Program { }

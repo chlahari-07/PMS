@@ -36,40 +36,50 @@ public static class DbInitializer
             await context.Database.EnsureCreatedAsync();
         }
 
-        // 2. Prevent duplicate seeding
-        if (await context.Users.AnyAsync())
+        // 2. Independently ensure default Admin and Doctor seed records exist
+        logger.LogInformation("Checking and seeding initial Admin and Doctor credentials independently...");
+
+        var usersToAdd = new List<User>();
+
+        bool adminExists = await context.Users.AnyAsync(u => u.Email.ToLower() == "admin@pharmacy.com");
+        if (!adminExists)
         {
-            logger.LogInformation("AuthService database already contains user records. Skipping seed data.");
-            return;
+            usersToAdd.Add(new User
+            {
+                Name = "System Administrator",
+                Email = "admin@pharmacy.com",
+                PhoneNumber = "+1234567890",
+                PasswordHash = PasswordHasher.HashPassword("Admin@123"),
+                Role = UserRoles.Admin,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow
+            });
         }
 
-        // 3. Pre-seed default development credentials (Admin and Doctor)
-        logger.LogInformation("Seeding initial Admin and Doctor credentials...");
-
-        var admin = new User
+        bool doctorExists = await context.Users.AnyAsync(u => u.Email.ToLower() == "doctor@pharmacy.com");
+        if (!doctorExists)
         {
-            Name = "System Administrator",
-            Email = "admin@pharmacy.com",
-            PhoneNumber = "+1234567890",
-            PasswordHash = PasswordHasher.HashPassword("Admin@123"),
-            Role = UserRoles.Admin,
-            IsActive = true,
-            CreatedDate = DateTime.UtcNow
-        };
+            usersToAdd.Add(new User
+            {
+                Name = "Dr. Robert Smith",
+                Email = "doctor@pharmacy.com",
+                PhoneNumber = "+1987654321",
+                PasswordHash = PasswordHasher.HashPassword("Doctor@123"),
+                Role = UserRoles.Doctor,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow
+            });
+        }
 
-        var doctor = new User
+        if (usersToAdd.Any())
         {
-            Name = "Dr. Robert Smith",
-            Email = "doctor@pharmacy.com",
-            PhoneNumber = "+1987654321",
-            PasswordHash = PasswordHasher.HashPassword("Doctor@123"),
-            Role = UserRoles.Doctor,
-            IsActive = true,
-            CreatedDate = DateTime.UtcNow
-        };
-
-        context.Users.AddRange(admin, doctor);
-        await context.SaveChangesAsync();
-        logger.LogInformation("Initial users seeded successfully.");
+            context.Users.AddRange(usersToAdd);
+            await context.SaveChangesAsync();
+            logger.LogInformation("Seeded {Count} missing default user(s) successfully.", usersToAdd.Count);
+        }
+        else
+        {
+            logger.LogInformation("Default Admin and Doctor seed users already exist.");
+        }
     }
 }

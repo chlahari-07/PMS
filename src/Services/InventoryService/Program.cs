@@ -3,6 +3,7 @@ using InventoryService.Repositories;
 using InventoryService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
+using PharmacyManagement.Common.Middleware;
 using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -46,22 +47,23 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "Database connection string 'ConnectionStrings:DefaultConnection' is missing for InventoryService. " +
+        "Configure SQL Server 2022 connection string via appsettings, User Secrets, or Environment Variables.");
+}
+
 builder.Services.AddDbContext<InventoryDbContext>(options =>
 {
-    if (!string.IsNullOrEmpty(connectionString))
+    options.UseSqlServer(connectionString, sqlOptions =>
     {
-        options.UseSqlServer(connectionString, sqlOptions =>
-        {
-            sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        });
-    }
-    else
-    {
-        options.UseInMemoryDatabase("Pharmacy_InventoryDB");
-    }
+        sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+    });
 });
 
 builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
+InternalServiceConstants.ValidateInternalServiceKeyConfigured(builder.Configuration);
 
 // Register Repositories & Services (Internal MVC pattern)
 builder.Services.AddScoped<IDrugRepository, DrugRepository>();
@@ -107,6 +109,8 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UsePharmacyExceptionHandling();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -118,6 +122,18 @@ app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy", service = "InventoryService", timestamp = DateTime.UtcNow }));
+app.MapGet("/health/ready", async (InventoryDbContext db, CancellationToken ct) =>
+{
+    bool canConnect = await db.Database.CanConnectAsync(ct);
+    return canConnect
+        ? Results.Ok(new { status = "Ready", service = "InventoryService", database = "Connected", timestamp = DateTime.UtcNow })
+        : Results.Json(new { status = "NotReady", service = "InventoryService", database = "Disconnected", timestamp = DateTime.UtcNow },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }

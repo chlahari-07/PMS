@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using OrderService.DTOs;
 using OrderService.Models;
 using OrderService.Repositories;
@@ -25,38 +26,66 @@ public class OrderServiceClass : IOrderService
 {
     private readonly IOrderRepository _orderRepository;
     private readonly IInventoryServiceClient _inventoryClient;
+    private readonly ILogger<OrderServiceClass> _logger;
 
-    public OrderServiceClass(IOrderRepository orderRepository, IInventoryServiceClient inventoryClient)
+    public OrderServiceClass(
+        IOrderRepository orderRepository,
+        IInventoryServiceClient inventoryClient,
+        ILogger<OrderServiceClass> logger)
     {
         _orderRepository = orderRepository;
         _inventoryClient = inventoryClient;
+        _logger = logger;
     }
 
     public async Task<ApiResponse<OrderResponseDto>> CreateOrderAsync(int doctorId, CreateOrderDto dto)
     {
-        if (dto.Items == null || !dto.Items.Any())
+        if (doctorId <= 0)
+        {
+            return ApiResponse<OrderResponseDto>.FailureResult("A valid Doctor ID is required.");
+        }
+
+        if (dto?.Items == null || !dto.Items.Any())
         {
             return ApiResponse<OrderResponseDto>.FailureResult("Order must contain at least one item.");
         }
 
-        // Validate quantities are strictly positive
-        if (dto.Items.Any(i => i.Quantity <= 0))
+        // Validate DrugIds and quantities are strictly positive
+        if (dto.Items.Any(i => i.DrugId <= 0 || i.Quantity <= 0))
         {
-            return ApiResponse<OrderResponseDto>.FailureResult("Order item quantity must be strictly greater than zero.");
+            return ApiResponse<OrderResponseDto>.FailureResult("Order item DrugId and quantity must be strictly greater than zero.");
         }
 
-        // Server-side price calculation: fetch verified drug details from InventoryService
+        string targetStatus = string.IsNullOrWhiteSpace(dto.Status) ? OrderStatuses.Pending : dto.Status.Trim();
+        if (!string.Equals(targetStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(targetStatus, OrderStatuses.Cart, StringComparison.OrdinalIgnoreCase))
+        {
+            return ApiResponse<OrderResponseDto>.FailureResult(
+                $"Invalid initial order status '{dto.Status}'. New orders must start as 'Pending' or 'Cart'.");
+        }
+
+        string normalizedStatus = string.Equals(targetStatus, OrderStatuses.Cart, StringComparison.OrdinalIgnoreCase)
+            ? OrderStatuses.Cart
+            : OrderStatuses.Pending;
+
+        // Aggregate duplicate DrugIds so stock checks and deductions use total requested quantity per drug
+        var aggregatedItems = dto.Items
+            .GroupBy(i => i.DrugId)
+            .Select(g => new { DrugId = g.Key, Quantity = g.Sum(x => x.Quantity), FirstName = g.First().DrugName })
+            .ToList();
+
+        // Server-side price calculation and availability validation from InventoryService
         var validatedItems = new List<OrderItem>();
-        foreach (var item in dto.Items)
+        foreach (var item in aggregatedItems)
         {
             var drug = await _inventoryClient.GetDrugDetailsAsync(item.DrugId);
             if (drug == null)
             {
                 return ApiResponse<OrderResponseDto>.FailureResult(
-                    $"Drug with ID {item.DrugId} ('{item.DrugName}') does not exist in Inventory.");
+                    $"Drug with ID {item.DrugId} ('{item.FirstName}') does not exist in Inventory.");
             }
 
-            if (drug.ExpiryDate < DateTime.UtcNow)
+            if (drug.ExpiryDate <= DateTime.UtcNow)
             {
                 return ApiResponse<OrderResponseDto>.FailureResult(
                     $"Drug '{drug.DrugName}' has expired ({drug.ExpiryDate:yyyy-MM-dd}) and cannot be ordered.");
@@ -68,13 +97,16 @@ public class OrderServiceClass : IOrderService
                     $"Insufficient stock for '{drug.DrugName}'. Requested: {item.Quantity}, Available in inventory: {drug.Quantity}.");
             }
 
+            decimal? purchasePrice = await _inventoryClient.GetLatestPurchasePriceAsync(drug.DrugId);
+
             // Always use trusted server-side price and medicine name from InventoryService
             validatedItems.Add(new OrderItem
             {
                 DrugId = drug.DrugId,
                 DrugName = drug.DrugName,
                 Quantity = item.Quantity,
-                UnitPrice = drug.Price
+                UnitPrice = drug.Price,
+                PurchasePrice = purchasePrice
             });
         }
 
@@ -85,16 +117,16 @@ public class OrderServiceClass : IOrderService
             DoctorID = doctorId,
             OrderDate = DateTime.UtcNow,
             TotalAmount = totalAmount,
-            Status = string.Equals(dto.Status, OrderStatuses.Cart, StringComparison.OrdinalIgnoreCase)
-                ? OrderStatuses.Cart
-                : OrderStatuses.Pending,
+            Status = normalizedStatus,
             OrderItems = validatedItems
         };
 
-        // If placing an active order (Pending), trigger inventory stock deduction
+        InterServiceDeductStockRequest? stockDeductRequest = null;
+
+        // If placing an active order (Pending), trigger atomic inventory stock deduction
         if (order.Status == OrderStatuses.Pending)
         {
-            var stockDeductRequest = new InterServiceDeductStockRequest
+            stockDeductRequest = new InterServiceDeductStockRequest
             {
                 Items = validatedItems.Select(i => new InterServiceDeductStockItem
                 {
@@ -112,25 +144,51 @@ public class OrderServiceClass : IOrderService
             }
         }
 
-        var created = await _orderRepository.CreateOrderAsync(order);
-        return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(created), "Order placed successfully.");
+        try
+        {
+            var created = await _orderRepository.CreateOrderAsync(order);
+            return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(created), "Order placed successfully.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database error saving order for Doctor {DoctorId}. Initiating stock compensation if applicable.", doctorId);
+            if (stockDeductRequest != null)
+            {
+                var compensated = await _inventoryClient.ReleaseStockAsync(stockDeductRequest);
+                if (!compensated)
+                {
+                    _logger.LogCritical("CRITICAL: Failed to release deducted stock after Order DB failure for Doctor {DoctorId}.", doctorId);
+                }
+            }
+            throw;
+        }
     }
 
     public async Task<ApiResponse<OrderResponseDto>> AddToCartAsync(int doctorId, AddToCartDto dto)
     {
-        if (dto.Items == null || !dto.Items.Any())
+        if (doctorId <= 0)
+        {
+            return ApiResponse<OrderResponseDto>.FailureResult("A valid Doctor ID is required.");
+        }
+
+        if (dto?.Items == null || !dto.Items.Any())
         {
             return ApiResponse<OrderResponseDto>.FailureResult("Cart must contain at least one drug item.");
         }
 
-        if (dto.Items.Any(i => i.Quantity <= 0))
+        if (dto.Items.Any(i => i.DrugId <= 0 || i.Quantity <= 0))
         {
-            return ApiResponse<OrderResponseDto>.FailureResult("Item quantity must be strictly greater than zero.");
+            return ApiResponse<OrderResponseDto>.FailureResult("Item DrugId and quantity must be strictly greater than zero.");
         }
+
+        var aggregatedItems = dto.Items
+            .GroupBy(i => i.DrugId)
+            .Select(g => new { DrugId = g.Key, Quantity = g.Sum(x => x.Quantity) })
+            .ToList();
 
         // Validate items and retrieve server prices
         var validatedItems = new List<OrderItem>();
-        foreach (var item in dto.Items)
+        foreach (var item in aggregatedItems)
         {
             var drug = await _inventoryClient.GetDrugDetailsAsync(item.DrugId);
             if (drug == null)
@@ -138,23 +196,31 @@ public class OrderServiceClass : IOrderService
                 return ApiResponse<OrderResponseDto>.FailureResult($"Drug with ID {item.DrugId} was not found in Inventory.");
             }
 
-            if (drug.ExpiryDate < DateTime.UtcNow)
+            if (drug.ExpiryDate <= DateTime.UtcNow)
             {
                 return ApiResponse<OrderResponseDto>.FailureResult($"Drug '{drug.DrugName}' has expired and cannot be added to cart.");
             }
+
+            if (!drug.IsAvailable || drug.Quantity < item.Quantity)
+            {
+                return ApiResponse<OrderResponseDto>.FailureResult(
+                    $"Insufficient stock for '{drug.DrugName}'. Requested: {item.Quantity}, Available: {drug.Quantity}.");
+            }
+
+            decimal? purchasePrice = await _inventoryClient.GetLatestPurchasePriceAsync(drug.DrugId);
 
             validatedItems.Add(new OrderItem
             {
                 DrugId = drug.DrugId,
                 DrugName = drug.DrugName,
                 Quantity = item.Quantity,
-                UnitPrice = drug.Price
+                UnitPrice = drug.Price,
+                PurchasePrice = purchasePrice
             });
         }
 
-        // Check if there is an existing Cart order for this doctor
-        var doctorOrders = await _orderRepository.GetOrdersByDoctorIdAsync(doctorId);
-        var existingCart = doctorOrders.FirstOrDefault(o => o.Status == OrderStatuses.Cart);
+        // Check if there is an existing tracked Cart order for this doctor
+        var existingCart = await _orderRepository.GetActiveCartByDoctorIdAsync(doctorId);
 
         if (existingCart != null)
         {
@@ -164,6 +230,8 @@ public class OrderServiceClass : IOrderService
                 if (existingItem != null)
                 {
                     existingItem.Quantity += item.Quantity;
+                    existingItem.UnitPrice = item.UnitPrice;
+                    existingItem.PurchasePrice = item.PurchasePrice;
                 }
                 else
                 {
@@ -173,7 +241,8 @@ public class OrderServiceClass : IOrderService
                         DrugId = item.DrugId,
                         DrugName = item.DrugName,
                         Quantity = item.Quantity,
-                        UnitPrice = item.UnitPrice
+                        UnitPrice = item.UnitPrice,
+                        PurchasePrice = item.PurchasePrice
                     });
                 }
             }
@@ -236,20 +305,16 @@ public class OrderServiceClass : IOrderService
             return ApiResponse<OrderResponseDto>.FailureResult($"Order with ID {orderId} not found.");
         }
 
-        if (order.Status == OrderStatuses.PickedUp)
+        if (!string.Equals(order.Status, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase))
         {
-            return ApiResponse<OrderResponseDto>.FailureResult("Order has already been picked up and cannot be reverified.");
-        }
-
-        if (order.Status == OrderStatuses.Cancelled)
-        {
-            return ApiResponse<OrderResponseDto>.FailureResult("Cancelled orders cannot be verified.");
+            return ApiResponse<OrderResponseDto>.FailureResult(
+                $"Only Pending orders can be verified. Current status: '{order.Status}'.");
         }
 
         order.Status = OrderStatuses.Verified;
         await _orderRepository.UpdateOrderAsync(order);
 
-        return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(order), "Order verified successfully by Admin.");
+        return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(order), "Order verified successfully.");
     }
 
     public async Task<ApiResponse<OrderResponseDto>> MarkOrderAsPickedUpAsync(int orderId)
@@ -260,7 +325,7 @@ public class OrderServiceClass : IOrderService
             return ApiResponse<OrderResponseDto>.FailureResult($"Order with ID {orderId} not found.");
         }
 
-        if (order.Status != OrderStatuses.Verified)
+        if (!string.Equals(order.Status, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase))
         {
             return ApiResponse<OrderResponseDto>.FailureResult(
                 $"Order must be verified before marking as picked up. Current status: '{order.Status}'.");
@@ -287,33 +352,37 @@ public class OrderServiceClass : IOrderService
             return ApiResponse<OrderResponseDto>.FailureResult($"Order with ID {orderId} not found.");
         }
 
-        if (order.Status == OrderStatuses.PickedUp)
+        if (string.Equals(order.Status, OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase))
         {
             return ApiResponse<OrderResponseDto>.FailureResult("Cannot cancel an order that has already been picked up.");
         }
 
-        if (order.Status == OrderStatuses.Cancelled)
+        if (string.Equals(order.Status, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
         {
             return ApiResponse<OrderResponseDto>.FailureResult("Order has already been cancelled.");
         }
 
         // Release / restore reserved medicine stock back to inventory for active pending or verified orders
-        if (order.Status == OrderStatuses.Pending || order.Status == OrderStatuses.Verified)
+        if (string.Equals(order.Status, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(order.Status, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase))
         {
             if (order.OrderItems.Any())
             {
                 var releaseRequest = new InterServiceDeductStockRequest
                 {
-                    Items = order.OrderItems.Select(oi => new InterServiceDeductStockItem
-                    {
-                        DrugId = oi.DrugId,
-                        Quantity = oi.Quantity
-                    }).ToList()
+                    Items = order.OrderItems
+                        .GroupBy(oi => oi.DrugId)
+                        .Select(g => new InterServiceDeductStockItem
+                        {
+                            DrugId = g.Key,
+                            Quantity = g.Sum(x => x.Quantity)
+                        }).ToList()
                 };
 
                 var restored = await _inventoryClient.ReleaseStockAsync(releaseRequest);
                 if (!restored)
                 {
+                    _logger.LogWarning("Stock restoration failed for Order {OrderId}; cancellation aborted.", orderId);
                     // If stock restoration fails, do NOT report successful cancellation!
                     return ApiResponse<OrderResponseDto>.FailureResult(
                         "Cannot cancel order. Stock restoration to inventory failed. Please try again.",
@@ -330,12 +399,24 @@ public class OrderServiceClass : IOrderService
 
     public async Task<ApiResponse<OrderResponseDto>> UpdateOrderStatusAsync(int orderId, string status)
     {
-        if (!OrderStatuses.ValidStatuses.Contains(status))
+        if (string.IsNullOrWhiteSpace(status) || !OrderStatuses.ValidStatuses.Contains(status.Trim()))
         {
             return ApiResponse<OrderResponseDto>.FailureResult($"Invalid order status '{status}'. Valid: Cart, Pending, Verified, PickedUp, Cancelled.");
         }
-         
-        if(status.Equals(OrderStatuses.Cancelled,StringComparison.OrdinalIgnoreCase))
+
+        var normalizedTarget = status.Trim();
+
+        if (normalizedTarget.Equals(OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase))
+        {
+            return await VerifyOrderAsync(orderId);
+        }
+
+        if (normalizedTarget.Equals(OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase))
+        {
+            return await MarkOrderAsPickedUpAsync(orderId);
+        }
+
+        if (normalizedTarget.Equals(OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
         {
             return await CancelOrderAsync(orderId);
         }
@@ -346,10 +427,8 @@ public class OrderServiceClass : IOrderService
             return ApiResponse<OrderResponseDto>.FailureResult($"Order with ID {orderId} not found.");
         }
 
-        order.Status = status;
-        await _orderRepository.UpdateOrderAsync(order);
-
-        return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(order), $"Order status updated to {status}.");
+        return ApiResponse<OrderResponseDto>.FailureResult(
+            $"Transition from '{order.Status}' to '{normalizedTarget}' is not permitted. Valid workflow: Pending -> Verified -> PickedUp (or Cancelled before pickup).");
     }
 
     public async Task<ApiResponse<ValidateOrderResultDto>> ValidateOrderAsync(int orderId)
@@ -395,7 +474,8 @@ public class OrderServiceClass : IOrderService
             DrugId = oi.DrugId,
             DrugName = oi.DrugName,
             Quantity = oi.Quantity,
-            UnitPrice = oi.UnitPrice
+            UnitPrice = oi.UnitPrice,
+            PurchasePrice = oi.PurchasePrice
         }).ToList()
     };
 }

@@ -56,3 +56,11 @@ public class OrderValidationResultDto
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = string.Empty;
 }
+
+public class OrderLookupResult
+{
+    public bool Found { get; set; }
+    public bool ServiceUnavailable { get; set; }
+    public OrderValidationResultDto? Order { get; set; }
+    public string? ErrorMessage { get; set; }
+}

@@ -1,6 +1,8 @@
+using System.ComponentModel.DataAnnotations;
 using AuthService.DTOs;
 using AuthService.Models;
 using AuthService.Repositories;
+using Microsoft.Extensions.Logging;
 using PharmacyManagement.Common.Models;
 using PharmacyManagement.Common.Security;
 
@@ -17,18 +19,57 @@ public interface IAuthService
 
 public class AuthService : IAuthService
 {
+    private static readonly EmailAddressAttribute EmailValidator = new();
     private readonly IUserRepository _userRepository;
     private readonly JwtSettings _jwtSettings;
+    private readonly ILogger<AuthService> _logger;
 
-    public AuthService(IUserRepository userRepository, JwtSettings jwtSettings)
+    public AuthService(
+        IUserRepository userRepository,
+        JwtSettings jwtSettings,
+        ILogger<AuthService> logger)
     {
         _userRepository = userRepository;
         _jwtSettings = jwtSettings;
+        _logger = logger;
     }
 
     public async Task<ApiResponse<AuthResponseDto>> RegisterAsync(RegisterDto dto)
     {
-        if (await _userRepository.EmailExistsAsync(dto.Email))
+        if (dto == null)
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult("Registration payload is required.");
+        }
+
+        var validationErrors = new List<string>();
+        if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length < 2)
+        {
+            validationErrors.Add("Name is required and must be at least 2 characters.");
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Email) || !EmailValidator.IsValid(dto.Email.Trim()))
+        {
+            validationErrors.Add("A valid email address is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.PhoneNumber))
+        {
+            validationErrors.Add("Phone number is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 6)
+        {
+            validationErrors.Add("Password is required and must be at least 6 characters long.");
+        }
+
+        if (validationErrors.Any())
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult("Validation error.", validationErrors);
+        }
+
+        string normalizedEmail = dto.Email.Trim().ToLower();
+
+        if (await _userRepository.EmailExistsAsync(normalizedEmail))
         {
             return ApiResponse<AuthResponseDto>.FailureResult(
                 "A user with this email address already exists.",
@@ -38,7 +79,7 @@ public class AuthService : IAuthService
         var user = new User
         {
             Name = dto.Name.Trim(),
-            Email = dto.Email.Trim().ToLower(),
+            Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber.Trim(),
             PasswordHash = PasswordHasher.HashPassword(dto.Password),
             Role = UserRoles.Doctor,
@@ -47,6 +88,7 @@ public class AuthService : IAuthService
         };
 
         var createdUser = await _userRepository.AddAsync(user);
+        _logger.LogInformation("Registered new Doctor account with UserId {UserId}.", createdUser.UserId);
 
         var token = JwtTokenGenerator.GenerateToken(
             createdUser.UserId,
@@ -70,11 +112,16 @@ public class AuthService : IAuthService
 
     public async Task<ApiResponse<AuthResponseDto>> LoginAsync(LoginDto dto)
     {
-        var user = await _userRepository.GetByEmailAsync(dto.Email);
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Password))
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult("Email and password are required.");
+        }
+
+        var user = await _userRepository.GetByEmailAsync(dto.Email.Trim());
         if (user == null || !PasswordHasher.VerifyPassword(dto.Password, user.PasswordHash))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
-                "Invalid email or password.");
+            _logger.LogWarning("Failed login attempt for email {Email}.", dto.Email.Trim());
+            return ApiResponse<AuthResponseDto>.FailureResult("Invalid email or password.");
         }
 
         if (!user.IsActive)
@@ -83,16 +130,20 @@ public class AuthService : IAuthService
                 "Account is deactivated. Please contact support.");
         }
 
-        string selectedRole = dto.Role
-        switch
+        string selectedRole = dto.Role switch
         {
             0 => UserRoles.Admin,
             1 => UserRoles.Doctor,
             _ => string.Empty
         };
 
-        //Verify selected role matches database role
-        if(!user.Role.Equals(selectedRole, StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(selectedRole))
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult("Invalid role selection. Must be 0 (Admin) or 1 (Doctor).");
+        }
+
+        // Verify selected role matches database role
+        if (!user.Role.Equals(selectedRole, StringComparison.OrdinalIgnoreCase))
         {
             return ApiResponse<AuthResponseDto>.FailureResult("Selected role does not match your account.");
         }
@@ -171,5 +222,8 @@ public class AuthService : IAuthService
 
 public class AuthServiceClass : AuthService
 {
-    public AuthServiceClass(IUserRepository userRepository, JwtSettings jwtSettings) : base(userRepository, jwtSettings) { }
+    public AuthServiceClass(
+        IUserRepository userRepository,
+        JwtSettings jwtSettings,
+        ILogger<AuthService> logger) : base(userRepository, jwtSettings, logger) { }
 }

@@ -137,9 +137,16 @@ public class DrugsController : ControllerBase
     [InternalOrAdminAuthorize]
     [HttpPost("check-availability")]
     [ProducesResponseType(typeof(ApiResponse<StockCheckResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CheckAvailability([FromBody] DeductStockRequestDto request)
     {
+        if (request == null || !ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<StockCheckResultDto>.FailureResult("Validation failed.", errors));
+        }
+
         var result = await _drugService.CheckAvailabilityAsync(request);
         return Ok(result);
     }
@@ -154,6 +161,12 @@ public class DrugsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeductStock([FromBody] DeductStockRequestDto request)
     {
+        if (request == null || !ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<bool>.FailureResult("Validation failed.", errors));
+        }
+
         var result = await _drugService.DeductStockAsync(request);
         if (!result.Success) return BadRequest(result);
         return Ok(result);
@@ -169,6 +182,12 @@ public class DrugsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RestoreStock([FromBody] DeductStockRequestDto request)
     {
+        if (request == null || !ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<bool>.FailureResult("Validation failed.", errors));
+        }
+
         var result = await _drugService.RestoreStockAsync(request);
         if (!result.Success) return BadRequest(result);
         return Ok(result);
@@ -278,9 +297,9 @@ public class InventoryController : ControllerBase
     }
 
     /// <summary>
-    /// View all inventory stock records with Drug and Supplier details (Admin only)
+    /// View all inventory stock records with Drug and Supplier details (Admin or Internal Service)
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<InventoryDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAllInventory()
@@ -290,22 +309,50 @@ public class InventoryController : ControllerBase
     }
 
     /// <summary>
+    /// Record inward stock supply linking Supplier and Drug with purchase price (Admin only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Admin)]
+    [HttpPost("inward")]
+    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public Task<IActionResult> AddInwardStock([FromBody] CreateInventoryStockDto dto)
+    {
+        return HandleAddInventoryStockAsync(dto);
+    }
+
+    /// <summary>
     /// Add stock to inventory linking Supplier and Drug with purchase price (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPost]
     [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> AddInventoryStock([FromBody] CreateInventoryStockDto dto)
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public Task<IActionResult> AddInventoryStock([FromBody] CreateInventoryStockDto dto)
     {
-        if (!ModelState.IsValid)
+        return HandleAddInventoryStockAsync(dto);
+    }
+
+    private async Task<IActionResult> HandleAddInventoryStockAsync(CreateInventoryStockDto dto)
+    {
+        if (dto == null || !ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
             return BadRequest(ApiResponse<InventoryDto>.FailureResult("Validation failed.", errors));
         }
 
         var result = await _inventoryService.AddInventoryStockAsync(dto);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        if (!result.Success)
+        {
+            if (result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            {
+                return NotFound(result);
+            }
+
+            return BadRequest(result);
+        }
+
+        return StatusCode(StatusCodes.Status201Created, result);
     }
 }

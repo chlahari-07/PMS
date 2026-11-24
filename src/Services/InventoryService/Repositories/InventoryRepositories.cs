@@ -13,6 +13,7 @@ public interface IDrugRepository
     Task<IEnumerable<Drug>> SearchAsync(string? drugName);
     Task<Drug> AddAsync(Drug drug);
     Task UpdateAsync(Drug drug);
+    Task UpdateRangeAtomicAsync(IEnumerable<Drug> drugs);
     Task<bool> DeleteAsync(int drugId);
     Task<bool> ExistsAsync(int drugId);
 }
@@ -83,6 +84,40 @@ public class DrugRepository : IDrugRepository
     {
         _context.Drugs.Update(drug);
         await _context.SaveChangesAsync();
+    }
+
+    public async Task UpdateRangeAtomicAsync(IEnumerable<Drug> drugs)
+    {
+        var drugList = drugs.ToList();
+        if (!drugList.Any())
+        {
+            return;
+        }
+
+        if (_context.Database.IsRelational())
+        {
+            var strategy = _context.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+                try
+                {
+                    _context.Drugs.UpdateRange(drugList);
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                }
+                catch
+                {
+                    await transaction.RollbackAsync();
+                    throw;
+                }
+            });
+        }
+        else
+        {
+            _context.Drugs.UpdateRange(drugList);
+            await _context.SaveChangesAsync();
+        }
     }
 
     public async Task<bool> DeleteAsync(int drugId)
@@ -164,6 +199,7 @@ public interface IInventoryRepository
     Task<IEnumerable<Inventory>> GetAllWithDetailsAsync();
     Task<Inventory?> GetByIdAsync(int inventoryId);
     Task<Inventory> AddAsync(Inventory inventory);
+    Task<Inventory> AddInwardStockAtomicAsync(Inventory inventory, Drug drug);
 }
 
 public class InventoryRepository : IInventoryRepository
@@ -197,6 +233,38 @@ public class InventoryRepository : IInventoryRepository
     {
         await _context.Inventories.AddAsync(inventory);
         await _context.SaveChangesAsync();
+        return inventory;
+    }
+
+    public async Task<Inventory> AddInwardStockAtomicAsync(Inventory inventory, Drug drug)
+    {
+        if (_context.Database.IsRelational())
+        {
+            var strategy = _context.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+                try
+                {
+                    await _context.Inventories.AddAsync(inventory);
+                    _context.Drugs.Update(drug);
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                }
+                catch
+                {
+                    await transaction.RollbackAsync();
+                    throw;
+                }
+            });
+        }
+        else
+        {
+            await _context.Inventories.AddAsync(inventory);
+            _context.Drugs.Update(drug);
+            await _context.SaveChangesAsync();
+        }
+
         return inventory;
     }
 }

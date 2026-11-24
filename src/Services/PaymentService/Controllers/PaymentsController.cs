@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using PaymentService.DTOs;
@@ -24,18 +25,20 @@ public class PaymentsController : ControllerBase
     [HttpPost]
     [ProducesResponseType(typeof(ApiResponse<PaymentResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> ProcessPayment([FromBody] ProcessPaymentDto dto)
     {
-        if (!ModelState.IsValid)
+        if (dto == null || !ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
             return BadRequest(ApiResponse<PaymentResponseDto>.FailureResult("Validation failed.", errors));
         }
 
-        var result = await _paymentService.ProcessPaymentAsync(dto);
-        if (!result.Success) return BadRequest(result);
-
-        return Ok(result);
+        var doctorId = GetAuthenticatedDoctorIdIfDoctorRole();
+        var result = await _paymentService.ProcessPaymentAsync(dto, doctorId);
+        return MapFailureOrOk(result);
     }
 
     /// <summary>
@@ -45,18 +48,20 @@ public class PaymentsController : ControllerBase
     [HttpPost("simulate")]
     [ProducesResponseType(typeof(ApiResponse<PaymentResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> SimulatePayment([FromBody] SimulatePaymentDto dto)
     {
-        if (!ModelState.IsValid)
+        if (dto == null || !ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
             return BadRequest(ApiResponse<PaymentResponseDto>.FailureResult("Validation failed.", errors));
         }
 
-        var result = await _paymentService.SimulatePaymentAsync(dto);
-        if (!result.Success) return BadRequest(result);
-
-        return Ok(result);
+        var doctorId = GetAuthenticatedDoctorIdIfDoctorRole();
+        var result = await _paymentService.SimulatePaymentAsync(dto, doctorId);
+        return MapFailureOrOk(result);
     }
 
     /// <summary>
@@ -106,10 +111,60 @@ public class PaymentsController : ControllerBase
     [HttpPut("{id:int}/status")]
     [ProducesResponseType(typeof(ApiResponse<PaymentResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdatePaymentStatus(int id, [FromBody] UpdatePaymentStatusDto dto)
     {
+        if (dto == null || !ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<PaymentResponseDto>.FailureResult("Validation failed.", errors));
+        }
+
         var result = await _paymentService.UpdatePaymentStatusAsync(id, dto.PaymentStatus);
-        if (!result.Success) return BadRequest(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(result)
+                : BadRequest(result);
+        }
         return Ok(result);
+    }
+
+    private int? GetAuthenticatedDoctorIdIfDoctorRole()
+    {
+        var role = User.FindFirstValue(ClaimTypes.Role);
+        if (!string.Equals(role, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        return int.TryParse(claim, out int doctorId) ? doctorId : -1;
+    }
+
+    private IActionResult MapFailureOrOk(ApiResponse<PaymentResponseDto> result)
+    {
+        if (result.Success)
+        {
+            return Ok(result);
+        }
+
+        if (result.Message.Contains("unavailable", StringComparison.OrdinalIgnoreCase) ||
+            result.Message.Contains("OrderService failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, result);
+        }
+
+        if (result.Message.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
+        {
+            return NotFound(result);
+        }
+
+        if (result.Message.Contains("Access denied", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, result);
+        }
+
+        return BadRequest(result);
     }
 }

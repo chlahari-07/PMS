@@ -37,6 +37,7 @@ public class OrderDbContext : DbContext
         {
             entity.HasKey(oi => oi.OrderItemId);
             entity.Property(oi => oi.UnitPrice).HasPrecision(18, 2);
+            entity.Property(oi => oi.PurchasePrice).HasPrecision(18, 2);
             entity.Property(oi => oi.Quantity).IsRequired();
             entity.Property(oi => oi.DrugId).IsRequired();
         });

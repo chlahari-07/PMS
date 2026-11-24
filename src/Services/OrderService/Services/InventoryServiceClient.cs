@@ -12,6 +12,7 @@ public interface IInventoryServiceClient
     Task<bool> DeductStockAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default);
     Task<bool> ReleaseStockAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default);
     Task<DrugValidationDto?> GetDrugDetailsAsync(int drugId, CancellationToken cancellationToken = default);
+    Task<decimal?> GetLatestPurchasePriceAsync(int drugId, CancellationToken cancellationToken = default);
 }
 
 public class InventoryServiceClient : IInventoryServiceClient
@@ -103,5 +104,37 @@ public class InventoryServiceClient : IInventoryServiceClient
             _logger.LogError(ex, "Failed to retrieve drug {DrugId} details from InventoryService.", drugId);
             return null;
         }
+    }
+
+    public async Task<decimal?> GetLatestPurchasePriceAsync(int drugId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _httpClient.GetAsync("/api/inventory", cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<InventoryPurchaseRecordDto>>>(cancellationToken: cancellationToken);
+            var latestRecord = apiResult?.Data?
+                .Where(r => r.DrugId == drugId && r.PurchasePrice > 0)
+                .OrderByDescending(r => r.SupplyDate)
+                .FirstOrDefault();
+
+            return latestRecord?.PurchasePrice;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not retrieve purchase price snapshot for DrugId {DrugId} from InventoryService.", drugId);
+            return null;
+        }
+    }
+
+    private sealed class InventoryPurchaseRecordDto
+    {
+        public int DrugId { get; set; }
+        public decimal PurchasePrice { get; set; }
+        public DateTime SupplyDate { get; set; }
     }
 }

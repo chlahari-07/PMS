@@ -62,6 +62,7 @@ public class ProfitItemDto
     public string DrugName { get; set; } = string.Empty;
     public decimal SellingPrice { get; set; }
     public decimal PurchasePrice { get; set; }
+    public bool HasActualCostData { get; set; } = true;
     public decimal UnitProfit => SellingPrice - PurchasePrice;
     public int QuantitySold { get; set; }
     public decimal TotalRevenue => QuantitySold * SellingPrice;
@@ -96,6 +97,7 @@ public class InterServiceOrderItemDto
     public string DrugName { get; set; } = string.Empty;
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public decimal? PurchasePrice { get; set; }
 }
 
 public class InterServiceOrderDetailsDto
@@ -106,4 +108,16 @@ public class InterServiceOrderDetailsDto
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = string.Empty;
     public List<InterServiceOrderItemDto> OrderItems { get; set; } = new();
+}
+
+public class InterServiceInventoryRecordDto
+{
+    public int InventoryId { get; set; }
+    public int SupplierId { get; set; }
+    public string SupplierName { get; set; } = string.Empty;
+    public int DrugId { get; set; }
+    public string DrugName { get; set; } = string.Empty;
+    public decimal PurchasePrice { get; set; }
+    public int QuantitySupplied { get; set; }
+    public DateTime SupplyDate { get; set; }
 }

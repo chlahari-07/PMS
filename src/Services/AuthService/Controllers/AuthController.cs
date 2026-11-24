@@ -1,11 +1,12 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using AuthService.DTOs;
 using AuthService.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using PharmacyManagement.Common.Models;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
+using PharmacyManagement.Common.Security;
 
 namespace AuthService.Controllers;
 
@@ -14,10 +15,12 @@ namespace AuthService.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;
+    private readonly ILogger<AuthController> _logger;
 
-    public AuthController(IAuthService authService)
+    public AuthController(IAuthService authService, ILogger<AuthController> logger)
     {
         _authService = authService;
+        _logger = logger;
     }
 
     /// <summary>
@@ -112,27 +115,27 @@ public async Task<IActionResult> GetProfile(
                 "Authorization token is missing."));
     }
  
-    client.DefaultRequestHeaders.Authorization =
-        AuthenticationHeaderValue.Parse(authorizationHeader);
- 
     try
     {
-        // 5. Fetch orders belonging to the logged-in Doctor
-        var orderResponse = await client.GetAsync(
-            "/api/Orders/my-orders");
- 
+        // 5. Fetch orders belonging to the logged-in Doctor without mutating shared client headers
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/Orders/my-orders");
+        request.Headers.Authorization = AuthenticationHeaderValue.Parse(authorizationHeader);
+        var orderResponse = await client.SendAsync(request);
+
         if (!orderResponse.IsSuccessStatusCode)
         {
+            _logger.LogWarning("OrderService returned {StatusCode} while retrieving profile orders for Doctor {DoctorId}.",
+                orderResponse.StatusCode, userId);
             return StatusCode(
                 StatusCodes.Status503ServiceUnavailable,
                 ApiResponse<DoctorProfileDto>.FailureResult(
                     "Unable to retrieve Doctor order history."));
         }
- 
+
         var orderResult =
             await orderResponse.Content.ReadFromJsonAsync<
                 ApiResponse<List<DoctorOrderDto>>>();
- 
+
         if (orderResult == null || !orderResult.Success)
         {
             return StatusCode(
@@ -140,7 +143,7 @@ public async Task<IActionResult> GetProfile(
                 ApiResponse<DoctorProfileDto>.FailureResult(
                     "Unable to retrieve Doctor order history."));
         }
- 
+
         // 6. Exclude unfinished carts from previous order history
         var previousOrders = (orderResult.Data ?? new List<DoctorOrderDto>())
             .Where(o => !string.Equals(
@@ -148,28 +151,30 @@ public async Task<IActionResult> GetProfile(
                 "Cart",
                 StringComparison.OrdinalIgnoreCase))
             .ToList();
- 
+
         // 7. Combine Doctor details and previous orders
         var profile = new DoctorProfileDto
         {
             User = userResult.Data,
             Orders = previousOrders
         };
- 
+
         return Ok(
             ApiResponse<DoctorProfileDto>.SuccessResult(
                 profile,
                 "Doctor profile and order history retrieved successfully."));
     }
-    catch (HttpRequestException)
+    catch (HttpRequestException ex)
     {
+        _logger.LogError(ex, "OrderService connection failed while retrieving profile for Doctor {DoctorId}.", userId);
         return StatusCode(
             StatusCodes.Status503ServiceUnavailable,
             ApiResponse<DoctorProfileDto>.FailureResult(
                 "OrderService is currently unavailable."));
     }
-    catch (TaskCanceledException)
+    catch (TaskCanceledException ex)
     {
+        _logger.LogError(ex, "OrderService request timed out while retrieving profile for Doctor {DoctorId}.", userId);
         return StatusCode(
             StatusCodes.Status503ServiceUnavailable,
             ApiResponse<DoctorProfileDto>.FailureResult(
@@ -177,9 +182,9 @@ public async Task<IActionResult> GetProfile(
     }
 }
     /// <summary>
-    /// Validate if a given user is a Doctor (inter-service endpoint)
+    /// Validate if a given user is a Doctor (inter-service or Admin endpoint)
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpGet("validate-doctor/{doctorId:int}")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

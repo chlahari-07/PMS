@@ -3,6 +3,7 @@ using AuthService.Repositories;
 using AuthService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
+using PharmacyManagement.Common.Middleware;
 using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -47,25 +48,26 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
-// Configure EF Core with SQL Server Express / Configurable connection
+// Configure EF Core with SQL Server 2022 - fail clearly if connection string is missing
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "Database connection string 'ConnectionStrings:DefaultConnection' is missing for AuthService. " +
+        "Configure SQL Server 2022 connection string via appsettings, User Secrets, or Environment Variables.");
+}
+
 builder.Services.AddDbContext<AuthDbContext>(options =>
 {
-    if (!string.IsNullOrEmpty(connectionString))
+    options.UseSqlServer(connectionString, sqlOptions =>
     {
-        options.UseSqlServer(connectionString, sqlOptions =>
-        {
-            sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        });
-    }
-    else
-    {
-        options.UseInMemoryDatabase("Pharmacy_UserDB");
-    }
+        sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+    });
 });
 
-// Register Common JWT Authentication
+// Register Common JWT Authentication and validate internal service key
 builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
+InternalServiceConstants.ValidateInternalServiceKeyConfigured(builder.Configuration);
 
 // Register Repositories and Services (MVC internal pattern)
 builder.Services.AddScoped<IUserRepository, UserRepository>();
@@ -117,6 +119,8 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Configure HTTP request pipeline
+app.UsePharmacyExceptionHandling();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -128,6 +132,18 @@ app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy", service = "AuthService", timestamp = DateTime.UtcNow }));
+app.MapGet("/health/ready", async (AuthDbContext db, CancellationToken ct) =>
+{
+    bool canConnect = await db.Database.CanConnectAsync(ct);
+    return canConnect
+        ? Results.Ok(new { status = "Ready", service = "AuthService", database = "Connected", timestamp = DateTime.UtcNow })
+        : Results.Json(new { status = "NotReady", service = "AuthService", database = "Disconnected", timestamp = DateTime.UtcNow },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -9,7 +10,7 @@ namespace PaymentService.Services;
 
 public interface IOrderServiceClient
 {
-    Task<OrderValidationResultDto?> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default);
+    Task<OrderLookupResult> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default);
     Task<bool> UpdateOrderStatusToVerifiedAsync(int orderId, CancellationToken cancellationToken = default);
 }
 
@@ -34,25 +35,60 @@ public class OrderServiceClient : IOrderServiceClient
         }
     }
 
-    public async Task<OrderValidationResultDto?> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default)
+    public async Task<OrderLookupResult> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default)
     {
         try
         {
             var response = await _httpClient.GetAsync($"/api/orders/{orderId}", cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new OrderLookupResult
+                {
+                    Found = false,
+                    ServiceUnavailable = false,
+                    ErrorMessage = $"Order {orderId} does not exist."
+                };
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("OrderService returned unsuccessful status code {StatusCode} for order {OrderId}.",
                     response.StatusCode, orderId);
-                return null;
+                return new OrderLookupResult
+                {
+                    Found = false,
+                    ServiceUnavailable = true,
+                    ErrorMessage = $"OrderService returned HTTP {(int)response.StatusCode} while validating order {orderId}."
+                };
             }
 
             var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<OrderValidationResultDto>>(cancellationToken: cancellationToken);
-            return apiResult?.Data;
+            if (apiResult == null || !apiResult.Success || apiResult.Data == null)
+            {
+                return new OrderLookupResult
+                {
+                    Found = false,
+                    ServiceUnavailable = true,
+                    ErrorMessage = apiResult?.Message ?? "Invalid response from OrderService."
+                };
+            }
+
+            return new OrderLookupResult
+            {
+                Found = true,
+                ServiceUnavailable = false,
+                Order = apiResult.Data
+            };
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to contact OrderService to validate order {OrderId}.", orderId);
-            return null;
+            return new OrderLookupResult
+            {
+                Found = false,
+                ServiceUnavailable = true,
+                ErrorMessage = "OrderService is currently unavailable."
+            };
         }
     }
 
@@ -63,7 +99,9 @@ public class OrderServiceClient : IOrderServiceClient
             var response = await _httpClient.PutAsync($"/api/orders/{orderId}/verify", null, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("OrderService verify order {OrderId} returned {StatusCode}.", response.StatusCode, orderId);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                _logger.LogWarning("OrderService verify order {OrderId} returned {StatusCode}: {Body}",
+                    orderId, response.StatusCode, body);
                 return false;
             }
             return true;

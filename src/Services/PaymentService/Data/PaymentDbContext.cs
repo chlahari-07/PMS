@@ -23,6 +23,7 @@ public class PaymentDbContext : DbContext
             entity.Property(p => p.Amount).HasPrecision(18, 2);
             entity.Property(p => p.PaymentMethod).IsRequired().HasMaxLength(50);
             entity.Property(p => p.PaymentStatus).IsRequired().HasMaxLength(20);
+            entity.Property(p => p.TransactionReference).HasMaxLength(100);
             entity.Property(p => p.PaymentDate).HasDefaultValueSql("GETUTCDATE()");
         });
     }

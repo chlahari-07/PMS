@@ -9,6 +9,7 @@ public interface ISaleReportRepository
     Task<IEnumerable<SaleReport>> GetAllAsync();
     Task<SaleReport?> GetByIdAsync(int reportId);
     Task<IEnumerable<SaleReport>> GetByTypeAsync(string reportType);
+    Task<SaleReport?> FindDuplicateAsync(string reportType, DateTime fromDate, DateTime toDate);
     Task<SaleReport> AddAsync(SaleReport report);
 }
 
@@ -41,6 +42,20 @@ public class SaleReportRepository : ISaleReportRepository
             .Where(r => r.ReportType.ToLower() == reportType.Trim().ToLower())
             .OrderByDescending(r => r.GeneratedDate)
             .ToListAsync();
+    }
+
+    public async Task<SaleReport?> FindDuplicateAsync(string reportType, DateTime fromDate, DateTime toDate)
+    {
+        var normalizedType = reportType.Trim().ToLower();
+        var fromDay = fromDate.Date;
+        var toDay = toDate.Date;
+
+        return await _context.SaleReports
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r =>
+                r.ReportType.ToLower() == normalizedType &&
+                r.FromDate.Date == fromDay &&
+                r.ToDate.Date == toDay);
     }
 
     public async Task<SaleReport> AddAsync(SaleReport report)

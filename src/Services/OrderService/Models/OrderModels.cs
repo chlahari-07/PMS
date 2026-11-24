@@ -52,6 +52,9 @@ public class OrderItem
     [Column(TypeName = "decimal(18,2)")]
     public decimal UnitPrice { get; set; }
 
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? PurchasePrice { get; set; } // Snapshot of unit purchase cost at time of order
+
     // Navigation property
     [JsonIgnore]
     public Order? Order { get; set; }
