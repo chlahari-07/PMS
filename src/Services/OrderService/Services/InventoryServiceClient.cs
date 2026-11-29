@@ -11,6 +11,11 @@ namespace OrderService.Services;
 public interface IInventoryServiceClient
 {
     Task<bool> DeductStockAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default);
+    async Task<InterServiceDeductStockResult> DeductStockWithCostsAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default)
+    {
+        var ok = await DeductStockAsync(request, cancellationToken);
+        return new InterServiceDeductStockResult { Success = ok };
+    }
     Task<bool> ReleaseStockAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default);
     Task<DrugValidationDto?> GetDrugDetailsAsync(int drugId, CancellationToken cancellationToken = default);
 }
@@ -39,6 +44,12 @@ public class InventoryServiceClient : IInventoryServiceClient
 
     public async Task<bool> DeductStockAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default)
     {
+        var result = await DeductStockWithCostsAsync(request, cancellationToken);
+        return result.Success;
+    }
+
+    public async Task<InterServiceDeductStockResult> DeductStockWithCostsAsync(InterServiceDeductStockRequest request, CancellationToken cancellationToken = default)
+    {
         try
         {
             var response = await _httpClient.PostAsJsonAsync("/api/drugs/deduct-stock", request, cancellationToken);
@@ -47,17 +58,21 @@ public class InventoryServiceClient : IInventoryServiceClient
                 var content = await response.Content.ReadAsStringAsync(cancellationToken);
                 _logger.LogWarning("Failed to deduct stock from InventoryService. StatusCode: {StatusCode}, Body: {Body}",
                     response.StatusCode, content);
-                return false;
+                return new InterServiceDeductStockResult { Success = false };
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<bool>>(cancellationToken: cancellationToken);
-            return apiResult?.Success == true;
+            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<InterServiceDeductStockData>>(cancellationToken: cancellationToken);
+            return new InterServiceDeductStockResult
+            {
+                Success = apiResult?.Success == true,
+                DrugCosts = apiResult?.Data?.DrugCosts ?? new List<InterServiceDeductedDrugCost>()
+            };
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error communicating with InventoryService during stock deduction. Request rejected.");
             // Do NOT return true! Stock deduction failure must reject the order.
-            return false;
+            return new InterServiceDeductStockResult { Success = false };
         }
     }
 

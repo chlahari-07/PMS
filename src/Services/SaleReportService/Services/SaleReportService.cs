@@ -62,22 +62,14 @@ public class SaleReportServiceClass : ISaleReportService
                         (!effectiveTo.HasValue || o.OrderDate <= effectiveTo.Value))
             .ToList();
 
-        var inventoryResult = await LoadInventoryCostsIfNeededAsync(completedOrders);
-        if (!inventoryResult.IsSuccess)
-        {
-            return new ReportServiceResult<SalesReportSummaryDto>(
-                ApiResponse<SalesReportSummaryDto>.FailureResult(
-                    $"Unable to retrieve purchase cost data: {inventoryResult.ErrorMessage}"),
-                503);
-        }
-
-        var inventoryRecords = inventoryResult.Data ?? new List<InterServiceInventoryDto>();
-        var breakdown = BuildDrugWiseSales(completedOrders, inventoryRecords);
+        var breakdown = BuildDrugWiseSales(completedOrders);
 
         decimal totalRevenue = Math.Round(breakdown.TotalRevenue, 2);
         decimal totalPurchaseCost = Math.Round(breakdown.TotalPurchaseCost, 2);
-        decimal totalProfit = Math.Round(totalRevenue - totalPurchaseCost, 2);
-        decimal profitMargin = totalRevenue > 0 ? Math.Round((totalProfit / totalRevenue) * 100, 2) : 0m;
+        decimal totalProfit = Math.Round(breakdown.TotalKnownProfit, 2);
+        decimal profitMargin = breakdown.TotalKnownRevenue > 0
+            ? Math.Round((breakdown.TotalKnownProfit / breakdown.TotalKnownRevenue) * 100, 2)
+            : 0m;
 
         DateTime? reportFromDate = fromDate ?? (completedOrders.Count > 0 ? completedOrders.Min(o => o.OrderDate).Date : null);
         DateTime? reportToDate = toDate ?? (completedOrders.Count > 0 ? completedOrders.Max(o => o.OrderDate).Date : null);
@@ -168,12 +160,7 @@ public class SaleReportServiceClass : ISaleReportService
 
             if (matchingOrders.Count > 0)
             {
-                var inventoryResult = await LoadInventoryCostsIfNeededAsync(matchingOrders);
-                var inventoryRecords = inventoryResult.IsSuccess && inventoryResult.Data != null
-                    ? inventoryResult.Data
-                    : new List<InterServiceInventoryDto>();
-
-                var breakdown = BuildDrugWiseSales(matchingOrders, inventoryRecords);
+                var breakdown = BuildDrugWiseSales(matchingOrders);
                 drugWiseSales = breakdown.DrugWiseSales;
                 totalItemsSold = breakdown.TotalItemsSold;
             }
@@ -236,17 +223,7 @@ public class SaleReportServiceClass : ISaleReportService
             .Where(IsPickedUpCompletedSale)
             .ToList();
 
-        var inventoryResult = await LoadInventoryCostsIfNeededAsync(completedOrders);
-        if (!inventoryResult.IsSuccess)
-        {
-            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
-                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult(
-                    $"Unable to retrieve purchase cost data: {inventoryResult.ErrorMessage}"),
-                503);
-        }
-
-        var inventoryRecords = inventoryResult.Data ?? new List<InterServiceInventoryDto>();
-        var breakdown = BuildDrugWiseSales(completedOrders, inventoryRecords);
+        var breakdown = BuildDrugWiseSales(completedOrders);
 
         var ranked = breakdown.DrugWiseSales
             .OrderByDescending(d => d.QuantitySold)
@@ -388,17 +365,18 @@ public class SaleReportServiceClass : ISaleReportService
         !string.Equals(order.PaymentStatus, PaymentStatuses.Failed, StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(order.PaymentStatus, PaymentStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
 
-    private static (List<DrugSalesDetailDto> DrugWiseSales, int TotalItemsSold, decimal TotalRevenue, decimal TotalPurchaseCost, List<string> Warnings) BuildDrugWiseSales(
-        List<InterServiceOrderDetailsDto> orders,
-        List<InterServiceInventoryDto> inventoryRecords)
+    private static (List<DrugSalesDetailDto> DrugWiseSales, int TotalItemsSold, decimal TotalRevenue, decimal TotalPurchaseCost, decimal TotalKnownRevenue, decimal TotalKnownProfit, List<string> Warnings) BuildDrugWiseSales(
+        List<InterServiceOrderDetailsDto> orders)
     {
         var missingDrugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var lineItems = orders
             .SelectMany(o => o.OrderItems.Select(oi =>
             {
-                var unitCost = ResolveActualUnitCost(oi, o.OrderDate, inventoryRecords);
-                if (!unitCost.HasValue)
+                var totalCost = ResolveActualTotalCost(oi);
+                decimal revenue = oi.Quantity * oi.UnitPrice;
+                bool missingCost = !totalCost.HasValue;
+                if (missingCost)
                 {
                     missingDrugs.Add($"{oi.DrugName} (ID {oi.DrugId})");
                 }
@@ -408,9 +386,11 @@ public class SaleReportServiceClass : ISaleReportService
                     oi.DrugId,
                     oi.DrugName,
                     oi.Quantity,
-                    Revenue = oi.Quantity * oi.UnitPrice,
-                    Cost = unitCost.HasValue ? oi.Quantity * unitCost.Value : 0m,
-                    MissingCost = !unitCost.HasValue
+                    Revenue = revenue,
+                    KnownRevenue = missingCost ? 0m : revenue,
+                    KnownQty = missingCost ? 0 : oi.Quantity,
+                    Cost = totalCost ?? 0m,
+                    MissingCost = missingCost
                 };
             }))
             .ToList();
@@ -420,9 +400,11 @@ public class SaleReportServiceClass : ISaleReportService
             .Select(g =>
             {
                 int qty = g.Sum(x => x.Quantity);
+                int knownQty = g.Sum(x => x.KnownQty);
                 decimal rev = g.Sum(x => x.Revenue);
+                decimal knownRev = g.Sum(x => x.KnownRevenue);
                 decimal cost = g.Sum(x => x.Cost);
-                decimal profit = rev - cost;
+                decimal profit = knownRev - cost;
 
                 return new DrugSalesDetailDto
                 {
@@ -430,7 +412,7 @@ public class SaleReportServiceClass : ISaleReportService
                     DrugName = g.Key.DrugName,
                     QuantitySold = qty,
                     SellingPrice = qty > 0 ? Math.Round(rev / qty, 2) : 0m,
-                    PurchaseCostPerUnit = qty > 0 ? Math.Round(cost / qty, 2) : 0m,
+                    PurchaseCostPerUnit = knownQty > 0 ? Math.Round(cost / knownQty, 2) : 0m,
                     TotalRevenue = Math.Round(rev, 2),
                     TotalPurchaseCost = Math.Round(cost, 2),
                     TotalProfit = Math.Round(profit, 2),
@@ -444,14 +426,16 @@ public class SaleReportServiceClass : ISaleReportService
         var warnings = new List<string>();
         if (missingDrugs.Count > 0)
         {
-            warnings.Add($"Actual purchase cost data is missing for: {string.Join(", ", missingDrugs)}. Cost was treated as $0.00 for those items.");
+            warnings.Add($"Actual purchase cost data is unavailable for: {string.Join(", ", missingDrugs)}. Purchase cost and profit for those items are excluded rather than treated as $0.00.");
         }
 
         int totalItemsSold = lineItems.Sum(x => x.Quantity);
         decimal totalRevenue = lineItems.Sum(x => x.Revenue);
         decimal totalPurchaseCost = lineItems.Sum(x => x.Cost);
+        decimal totalKnownRevenue = lineItems.Sum(x => x.KnownRevenue);
+        decimal totalKnownProfit = totalKnownRevenue - totalPurchaseCost;
 
-        return (drugWiseSales, totalItemsSold, totalRevenue, totalPurchaseCost, warnings);
+        return (drugWiseSales, totalItemsSold, totalRevenue, totalPurchaseCost, totalKnownRevenue, totalKnownProfit, warnings);
     }
 
     private static string DetermineReportType(DateTime from, DateTime to)
@@ -463,57 +447,18 @@ public class SaleReportServiceClass : ISaleReportService
         return ReportTypes.Yearly;
     }
 
-    private async Task<ExternalDataResult<List<InterServiceInventoryDto>>> LoadInventoryCostsIfNeededAsync(
-        List<InterServiceOrderDetailsDto> completedOrders)
+    private static decimal? ResolveActualTotalCost(InterServiceOrderItemDto item)
     {
-        bool needsInventoryLookup = completedOrders
-            .SelectMany(o => o.OrderItems)
-            .Any(oi => !oi.UnitCost.HasValue || oi.UnitCost.Value <= 0);
-
-        if (!needsInventoryLookup)
+        if (item.TotalCost.HasValue && item.TotalCost.Value > 0)
         {
-            return new ExternalDataResult<List<InterServiceInventoryDto>>(true, new List<InterServiceInventoryDto>(), null);
+            return item.TotalCost.Value;
         }
 
-        return await _inventoryDataClient.GetAllInventoryAsync();
-    }
-
-    private static decimal? ResolveActualUnitCost(
-        InterServiceOrderItemDto item,
-        DateTime orderDate,
-        List<InterServiceInventoryDto> inventoryRecords)
-    {
         if (item.UnitCost.HasValue && item.UnitCost.Value > 0)
         {
-            return item.UnitCost.Value;
+            return item.Quantity * item.UnitCost.Value;
         }
 
-        var matchingBatches = inventoryRecords
-            .Where(i => i.DrugId == item.DrugId && i.PurchasePrice > 0)
-            .ToList();
-
-        if (matchingBatches.Count == 0)
-        {
-            return null;
-        }
-
-        // Prefer the latest inward purchase batch recorded on or before the order date
-        var batchBeforeOrder = matchingBatches
-            .Where(i => i.SupplyDate <= orderDate)
-            .OrderByDescending(i => i.SupplyDate)
-            .ThenByDescending(i => i.InventoryId)
-            .FirstOrDefault();
-
-        if (batchBeforeOrder != null)
-        {
-            return batchBeforeOrder.PurchasePrice;
-        }
-
-        // Fallback to earliest available supply batch if order predates recorded inward supply
-        return matchingBatches
-            .OrderBy(i => i.SupplyDate)
-            .ThenBy(i => i.InventoryId)
-            .First()
-            .PurchasePrice;
+        return null;
     }
 }

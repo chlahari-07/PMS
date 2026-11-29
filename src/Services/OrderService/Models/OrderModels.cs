@@ -63,6 +63,9 @@ public class OrderItem
     [Column(TypeName = "decimal(18,2)")]
     public decimal? UnitCost { get; set; }
 
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? TotalCost { get; set; }
+
     // Navigation property
     [JsonIgnore]
     public Order? Order { get; set; }

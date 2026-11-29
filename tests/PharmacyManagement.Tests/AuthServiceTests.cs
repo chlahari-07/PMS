@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.IdentityModel.Tokens.Jwt;
 using System.Reflection;
 using System.Security.Claims;
 using AuthService.Controllers;
@@ -41,9 +43,10 @@ public class AuthServiceTests
     }
 
     [Test]
-    public async Task RegisterAndLogin_EnforcesUniqueEmailAndRoleMatching()
+    public async Task RegisterAndLogin_EnforcesUniqueEmail_AndAuthenticatesWithoutRoleSelection()
     {
         using var context = CreateDbContext();
+        await DbInitializer.InitializeAsync(context, NullLogger.Instance, new TestHostEnvironment());
         var repo = new UserRepository(context);
         var jwtSettings = new JwtSettings
         {
@@ -56,9 +59,9 @@ public class AuthServiceTests
 
         var reg = await authService.RegisterAsync(new RegisterDto
         {
-            Name = "Dr. Jane Doe",
+            Name = "JaneDoe",
             Email = "Jane.Doe@Pharmacy.com",
-            PhoneNumber = "+1555000111",
+            PhoneNumber = " +1555000111 ",
             Password = "Password@123"
         });
         Assert.That(reg.Success, Is.True);
@@ -68,31 +71,86 @@ public class AuthServiceTests
         // Duplicate email (case-insensitive)
         var dup = await authService.RegisterAsync(new RegisterDto
         {
-            Name = "Dr. Jane",
+            Name = "Jane",
             Email = "jane.doe@pharmacy.com",
             PhoneNumber = "+1555000111",
             Password = "Password@123"
         });
         Assert.That(dup.Success, Is.False);
 
-        // Login with wrong role (0 = Admin) fails
-        var wrongRole = await authService.LoginAsync(new LoginDto
+        // Login as Doctor without specifying role
+        var doctorLogin = await authService.LoginAsync(new LoginDto
         {
             Email = "jane.doe@pharmacy.com",
-            Password = "Password@123",
-            Role = 0
+            Password = "Password@123"
         });
-        Assert.That(wrongRole.Success, Is.False);
+        Assert.That(doctorLogin.Success, Is.True);
+        Assert.That(doctorLogin.Data!.Role, Is.EqualTo(UserRoles.Doctor));
+        Assert.That(doctorLogin.Data.Token, Is.Not.Empty);
 
-        // Login with Doctor role (1 = Doctor) succeeds
-        var okLogin = await authService.LoginAsync(new LoginDto
+        var handler = new JwtSecurityTokenHandler();
+        var doctorJwt = handler.ReadJwtToken(doctorLogin.Data.Token);
+        var doctorRoleClaim = doctorJwt.Claims.FirstOrDefault(c => c.Type == ClaimTypes.Role || c.Type == "role")?.Value;
+        Assert.That(doctorRoleClaim, Is.EqualTo(UserRoles.Doctor));
+
+        // Login as Admin without specifying role
+        var adminLogin = await authService.LoginAsync(new LoginDto
         {
-            Email = "jane.doe@pharmacy.com",
-            Password = "Password@123",
-            Role = 1
+            Email = "admin@pharmacy.com",
+            Password = "Admin@123"
         });
-        Assert.That(okLogin.Success, Is.True);
-        Assert.That(okLogin.Data!.Token, Is.Not.Empty);
+        Assert.That(adminLogin.Success, Is.True);
+        Assert.That(adminLogin.Data!.Role, Is.EqualTo(UserRoles.Admin));
+        var adminJwt = handler.ReadJwtToken(adminLogin.Data.Token);
+        var adminRoleClaim = adminJwt.Claims.FirstOrDefault(c => c.Type == ClaimTypes.Role || c.Type == "role")?.Value;
+        Assert.That(adminRoleClaim, Is.EqualTo(UserRoles.Admin));
+
+        // Invalid password
+        var badPassword = await authService.LoginAsync(new LoginDto
+        {
+            Email = "admin@pharmacy.com",
+            Password = "WrongPassword"
+        });
+        Assert.That(badPassword.Success, Is.False);
+
+        // Non-existing email
+        var missingUser = await authService.LoginAsync(new LoginDto
+        {
+            Email = "nobody@pharmacy.com",
+            Password = "Password@123"
+        });
+        Assert.That(missingUser.Success, Is.False);
+    }
+
+    [Test]
+    public void RegisterDto_ValidatesNameEmailDomainAndPhoneNumber()
+    {
+        static bool IsValid(RegisterDto dto) =>
+            Validator.TryValidateObject(dto, new ValidationContext(dto), new List<ValidationResult>(), validateAllProperties: true);
+
+        // Valid cases across all 4 permitted email domains and valid names/phones
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "Chikoti", Email = "doctor@OUTLOOK.COM", PhoneNumber = "+123456789", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "AdminUser", Email = "admin@pharmacy.com", PhoneNumber = "  +1234567890123  ", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "TestUser", Email = "user@yahoo.com", PhoneNumber = "12345678901234", Password = "Password@123" }), Is.True);
+
+        // Invalid names
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari123", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari@", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari Chikoti", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "A", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+
+        // Invalid email domains (including lookalike)
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@hotmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@example.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@gmail.com.fake.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+
+        // Invalid phone numbers (9 chars, 15 chars, letters, special chars)
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123456789", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123456789012345", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "+12345678901234", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "12345abc90", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123-456-7890", Password = "Password@123" }), Is.False);
     }
 
     [Test]

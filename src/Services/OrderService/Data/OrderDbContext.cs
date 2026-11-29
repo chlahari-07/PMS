@@ -45,6 +45,7 @@ public class OrderDbContext : DbContext
             entity.Property(oi => oi.DrugName).IsRequired().HasMaxLength(150);
             entity.Property(oi => oi.UnitPrice).HasPrecision(18, 2);
             entity.Property(oi => oi.UnitCost).HasPrecision(18, 2);
+            entity.Property(oi => oi.TotalCost).HasPrecision(18, 2);
             entity.Property(oi => oi.Quantity).IsRequired();
             entity.Property(oi => oi.DrugId).IsRequired();
         });

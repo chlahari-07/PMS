@@ -277,4 +277,476 @@ public class InventoryServiceTests
         var lowStockNames = lowStockResponse!.Data!.Select(d => d.DrugName).ToList();
         Assert.That(lowStockNames, Is.EquivalentTo(new[] { "Dolo", "Ibuprofen", "Cetirizine" }));
     }
+
+    [Test]
+    public async Task CreateAndUpdateDrug_EnforcesQuantityMinimumStockExpiryAndManufacturingDateValidations()
+    {
+        using var context = CreateDbContext();
+        var drugRepo = new DrugRepository(context);
+        var drugService = new DrugService(drugRepo, NullLogger<DrugService>.Instance);
+        var today = DateTime.UtcNow.Date;
+
+        // Valid creation (ManufacturingDate == today, ExpiryDate == today + 30 days, MinimumStockQuantity == 5, Quantity == 6)
+        var validCreate = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "ValidDrug",
+            Price = 10m,
+            ManufacturingDate = today,
+            ExpiryDate = today.AddDays(30),
+            Quantity = 6,
+            MinimumStockQuantity = 5,
+            IsAvailable = true
+        });
+        Assert.That(validCreate.Success, Is.True);
+        Assert.That(validCreate.Data!.ManufacturingDate.Date, Is.EqualTo(today));
+
+        // Quantity == MinimumStockQuantity -> Invalid
+        var equalQty = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "EqualQty",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(-10),
+            ExpiryDate = today.AddDays(60),
+            Quantity = 20,
+            MinimumStockQuantity = 20
+        });
+        Assert.That(equalQty.Success, Is.False);
+
+        // Quantity < MinimumStockQuantity -> Invalid
+        var lessQty = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "LessQty",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(-10),
+            ExpiryDate = today.AddDays(60),
+            Quantity = 10,
+            MinimumStockQuantity = 20
+        });
+        Assert.That(lessQty.Success, Is.False);
+
+        // Quantity == 0 -> Invalid
+        var zeroQty = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "ZeroQty",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(-10),
+            ExpiryDate = today.AddDays(60),
+            Quantity = 0,
+            MinimumStockQuantity = 5
+        });
+        Assert.That(zeroQty.Success, Is.False);
+
+        // MinimumStockQuantity < 5 -> Invalid
+        var lowMin = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "LowMin",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(-10),
+            ExpiryDate = today.AddDays(60),
+            Quantity = 10,
+            MinimumStockQuantity = 4
+        });
+        Assert.That(lowMin.Success, Is.False);
+
+        // ExpiryDate < today + 30 days -> Invalid
+        var nearExpiry = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "NearExpiry",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(-10),
+            ExpiryDate = today.AddDays(29),
+            Quantity = 50,
+            MinimumStockQuantity = 10
+        });
+        Assert.That(nearExpiry.Success, Is.False);
+
+        // ManufacturingDate in the future -> Invalid
+        var futureMfg = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "FutureMfg",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(1),
+            ExpiryDate = today.AddDays(60),
+            Quantity = 50,
+            MinimumStockQuantity = 10
+        });
+        Assert.That(futureMfg.Success, Is.False);
+
+        // ManufacturingDate >= ExpiryDate -> Invalid
+        var mfgAfterExp = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "MfgAfterExp",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(40),
+            ExpiryDate = today.AddDays(30),
+            Quantity = 50,
+            MinimumStockQuantity = 10
+        });
+        Assert.That(mfgAfterExp.Success, Is.False);
+
+        // Update drug with invalid values -> Invalid
+        var invalidUpdate = await drugService.UpdateDrugAsync(validCreate.Data.DrugId, new UpdateDrugDto
+        {
+            DrugName = "ValidDrug",
+            Price = 10m,
+            ManufacturingDate = today.AddDays(1),
+            ExpiryDate = today.AddDays(10),
+            Quantity = 5,
+            MinimumStockQuantity = 5,
+            IsAvailable = true
+        });
+        Assert.That(invalidUpdate.Success, Is.False);
+    }
+
+    [Test]
+    public async Task CreateSupplier_ValidatesPhoneNumber()
+    {
+        using var context = CreateDbContext();
+        var supRepo = new SupplierRepository(context);
+        var supService = new SupplierService(supRepo);
+
+        var invalid9 = await supService.CreateSupplierAsync(new CreateSupplierDto
+        {
+            SupplierName = "Sup",
+            Email = "sup@pharmacy.com",
+            PhoneNumber = "123456789",
+            Address = "100 Main St"
+        });
+        Assert.That(invalid9.Success, Is.False);
+
+        var invalid15 = await supService.CreateSupplierAsync(new CreateSupplierDto
+        {
+            SupplierName = "Sup",
+            Email = "sup@pharmacy.com",
+            PhoneNumber = "123456789012345",
+            Address = "100 Main St"
+        });
+        Assert.That(invalid15.Success, Is.False);
+
+        var validTrimmed = await supService.CreateSupplierAsync(new CreateSupplierDto
+        {
+            SupplierName = "Sup",
+            Email = "sup@pharmacy.com",
+            PhoneNumber = "  +1234567890  ",
+            Address = "100 Main St"
+        });
+        Assert.That(validTrimmed.Success, Is.True);
+        Assert.That(validTrimmed.Data!.PhoneNumber, Is.EqualTo("+1234567890"));
+    }
+
+    [Test]
+    public async Task DeductStock_FifoSpansMultipleBatches_ResolvesEqualDatesByInventoryId_AndCalculatesExactCost()
+    {
+        using var context = CreateDbContext();
+        var invRepo = new InventoryRepository(context);
+        var drugRepo = new DrugRepository(context);
+        var supRepo = new SupplierRepository(context);
+        var invService = new InventoryServiceClass(invRepo, drugRepo, supRepo, NullLogger<InventoryServiceClass>.Instance);
+        var drugService = new DrugService(drugRepo, NullLogger<DrugService>.Instance);
+
+        var supplier = await supRepo.AddAsync(new Supplier
+        {
+            SupplierName = "Apex",
+            Email = "apex@pharmacy.com",
+            PhoneNumber = "1234567890",
+            Address = "100 Main St"
+        });
+        var drug = await drugRepo.AddAsync(new Drug
+        {
+            DrugName = "Amoxicillin",
+            Price = 10m,
+            ManufacturingDate = DateTime.UtcNow.AddMonths(-2),
+            ExpiryDate = DateTime.UtcNow.AddYears(1),
+            Quantity = 0,
+            MinimumStockQuantity = 5,
+            IsAvailable = false
+        });
+
+        var sameDate = new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc);
+        await invService.AddInventoryStockAsync(new CreateInventoryStockDto
+        {
+            SupplierId = supplier.SupplierId,
+            DrugId = drug.DrugId,
+            PurchasePrice = 5m,
+            QuantitySupplied = 100,
+            SupplyDate = sameDate
+        });
+        await invService.AddInventoryStockAsync(new CreateInventoryStockDto
+        {
+            SupplierId = supplier.SupplierId,
+            DrugId = drug.DrugId,
+            PurchasePrice = 7m,
+            QuantitySupplied = 100,
+            SupplyDate = sameDate
+        });
+
+        var result = await drugService.DeductStockAsync(new DeductStockRequestDto
+        {
+            OrderId = 501,
+            Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 120 } }
+        });
+
+        Assert.That(result.Success, Is.True);
+        Assert.That(result.Data!.DrugCosts.Single().TotalCost, Is.EqualTo(640m)); // (100*5) + (20*7)
+        Assert.That(result.Data.DrugCosts.Single().HasUnknownCost, Is.False);
+
+        var batches = await context.StockBatches.OrderBy(b => b.InventoryId).ToListAsync();
+        Assert.That(batches[0].RemainingQuantity, Is.EqualTo(0));
+        Assert.That(batches[1].RemainingQuantity, Is.EqualTo(80));
+        Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(80));
+    }
+
+    [Test]
+    public async Task DeductAndRestore_WithOrderId_AreIdempotent_AndRestoreExactOriginalBatches()
+    {
+        using var context = CreateDbContext();
+        var invRepo = new InventoryRepository(context);
+        var drugRepo = new DrugRepository(context);
+        var supRepo = new SupplierRepository(context);
+        var invService = new InventoryServiceClass(invRepo, drugRepo, supRepo, NullLogger<InventoryServiceClass>.Instance);
+        var drugService = new DrugService(drugRepo, NullLogger<DrugService>.Instance);
+
+        var supplier = await supRepo.AddAsync(new Supplier
+        {
+            SupplierName = "Apex",
+            Email = "apex@pharmacy.com",
+            PhoneNumber = "1234567890",
+            Address = "100 Main St"
+        });
+        var drug = await drugRepo.AddAsync(new Drug
+        {
+            DrugName = "Paracetamol",
+            Price = 10m,
+            ManufacturingDate = DateTime.UtcNow.AddMonths(-2),
+            ExpiryDate = DateTime.UtcNow.AddYears(1),
+            Quantity = 0,
+            MinimumStockQuantity = 5,
+            IsAvailable = false
+        });
+
+        await invService.AddInventoryStockAsync(new CreateInventoryStockDto
+        {
+            SupplierId = supplier.SupplierId,
+            DrugId = drug.DrugId,
+            PurchasePrice = 4m,
+            QuantitySupplied = 10,
+            SupplyDate = DateTime.UtcNow.AddDays(-10)
+        });
+        await invService.AddInventoryStockAsync(new CreateInventoryStockDto
+        {
+            SupplierId = supplier.SupplierId,
+            DrugId = drug.DrugId,
+            PurchasePrice = 6m,
+            QuantitySupplied = 10,
+            SupplyDate = DateTime.UtcNow.AddDays(-5)
+        });
+
+        var req = new DeductStockRequestDto
+        {
+            OrderId = 777,
+            Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 15 } }
+        };
+
+        var firstDeduct = await drugService.DeductStockAsync(req);
+        var retryDeduct = await drugService.DeductStockAsync(req);
+        Assert.That(firstDeduct.Success, Is.True);
+        Assert.That(retryDeduct.Success, Is.True);
+        Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(5));
+
+        var firstRestore = await drugService.RestoreStockAsync(req);
+        var retryRestore = await drugService.RestoreStockAsync(req);
+        Assert.That(firstRestore.Success, Is.True);
+        Assert.That(retryRestore.Success, Is.True);
+        Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(20));
+
+        var batches = await context.StockBatches.OrderBy(b => b.StockBatchId).ToListAsync();
+        Assert.That(batches[0].RemainingQuantity, Is.EqualTo(10));
+        Assert.That(batches[1].RemainingQuantity, Is.EqualTo(10));
+    }
+
+    [Test]
+    public async Task DeductStock_MultiDrugFailure_RollsBackAllStockChanges_AndHandlesOpeningStockUnknownCost()
+    {
+        using var context = CreateDbContext();
+        var drugRepo = new DrugRepository(context);
+        var drugService = new DrugService(drugRepo, NullLogger<DrugService>.Instance);
+
+        var create1 = await drugService.CreateDrugAsync(new CreateDrugDto
+        {
+            DrugName = "OpeningDrug",
+            Price = 10m,
+            ManufacturingDate = DateTime.UtcNow.Date.AddDays(-10),
+            ExpiryDate = DateTime.UtcNow.Date.AddDays(60),
+            Quantity = 20,
+            MinimumStockQuantity = 5,
+            IsAvailable = true
+        });
+        var drug2 = await drugRepo.AddAsync(new Drug
+        {
+            DrugName = "ShortDrug",
+            Price = 10m,
+            ManufacturingDate = DateTime.UtcNow.AddDays(-10),
+            ExpiryDate = DateTime.UtcNow.AddDays(60),
+            Quantity = 2,
+            MinimumStockQuantity = 5,
+            IsAvailable = true
+        });
+
+        // Multi-drug deduction where drug2 fails -> drug1 must not be deducted
+        var failed = await drugService.DeductStockAsync(new DeductStockRequestDto
+        {
+            OrderId = 888,
+            Items = new List<DeductStockItemDto>
+            {
+                new() { DrugId = create1.Data!.DrugId, Quantity = 5 },
+                new() { DrugId = drug2.DrugId, Quantity = 10 }
+            }
+        });
+        Assert.That(failed.Success, Is.False);
+        Assert.That((await drugRepo.GetByIdAsync(create1.Data.DrugId))!.Quantity, Is.EqualTo(20));
+
+        // Opening stock deduction marks HasUnknownCost = true and TotalCost = null
+        var ok = await drugService.DeductStockAsync(new DeductStockRequestDto
+        {
+            OrderId = 889,
+            Items = new List<DeductStockItemDto> { new() { DrugId = create1.Data.DrugId, Quantity = 5 } }
+        });
+        Assert.That(ok.Success, Is.True);
+        Assert.That(ok.Data!.DrugCosts.Single().HasUnknownCost, Is.True);
+        Assert.That(ok.Data.DrugCosts.Single().TotalCost, Is.Null);
+    }
+}
+
+[TestFixture]
+[Category("Integration")]
+public class SqlServerConcurrencyTests
+{
+    private static string BuildTestConnectionString(string dbName) =>
+        $"Server=(localdb)\\MSSQLLocalDB;Database={dbName};Trusted_Connection=True;MultipleActiveResultSets=True;TrustServerCertificate=True;Encrypt=True;Connection Timeout=5";
+
+    private static InventoryDbContext CreateSqlContext(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<InventoryDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+        return new InventoryDbContext(options);
+    }
+
+    [Test]
+    public async Task ConcurrentStockDeduction_AndConcurrentInwardStock_AreAtomicOnSqlServer()
+    {
+        var dbName = $"PMS_ConcurrencyTest_{Guid.NewGuid():N}";
+        var connStr = BuildTestConnectionString(dbName);
+
+        try
+        {
+            using (var setupCtx = CreateSqlContext(connStr))
+            {
+                await setupCtx.Database.MigrateAsync();
+
+                var supplier = new Supplier
+                {
+                    SupplierName = "ConcurrencySup",
+                    Email = "sup@pharmacy.com",
+                    PhoneNumber = "1234567890",
+                    Address = "100 Main St"
+                };
+                setupCtx.Suppliers.Add(supplier);
+                var drug = new Drug
+                {
+                    DrugName = "ConcurrentDrug",
+                    Price = 15m,
+                    ManufacturingDate = DateTime.UtcNow.Date.AddDays(-10),
+                    ExpiryDate = DateTime.UtcNow.Date.AddDays(90),
+                    Quantity = 10,
+                    MinimumStockQuantity = 5,
+                    IsAvailable = true
+                };
+                setupCtx.Drugs.Add(drug);
+                await setupCtx.SaveChangesAsync();
+
+                setupCtx.StockBatches.Add(new StockBatch
+                {
+                    DrugId = drug.DrugId,
+                    PurchasePrice = 8m,
+                    InitialQuantity = 10,
+                    RemainingQuantity = 10,
+                    SupplyDate = DateTime.UtcNow.AddDays(-1),
+                    IsOpeningStock = false
+                });
+                await setupCtx.SaveChangesAsync();
+
+                // 1. Two simultaneous requests each deduct 7 units when available stock is 10
+                async Task<bool> RunDeductAsync(int orderId)
+                {
+                    using var ctx = CreateSqlContext(connStr);
+                    var svc = new DrugService(new DrugRepository(ctx), NullLogger<DrugService>.Instance);
+                    var res = await svc.DeductStockAsync(new DeductStockRequestDto
+                    {
+                        OrderId = orderId,
+                        Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 7 } }
+                    });
+                    return res.Success;
+                }
+
+                var deductResults = await Task.WhenAll(RunDeductAsync(1001), RunDeductAsync(1002));
+                Assert.That(deductResults.Count(x => x), Is.EqualTo(1));
+                Assert.That(deductResults.Count(x => !x), Is.EqualTo(1));
+
+                using (var checkCtx = CreateSqlContext(connStr))
+                {
+                    var dbDrug = await checkCtx.Drugs.SingleAsync(d => d.DrugId == drug.DrugId);
+                    var dbBatch = await checkCtx.StockBatches.SingleAsync(b => b.DrugId == drug.DrugId);
+                    Assert.That(dbDrug.Quantity, Is.EqualTo(3));
+                    Assert.That(dbBatch.RemainingQuantity, Is.EqualTo(3));
+                }
+
+                // 2. Two simultaneous inward stock requests (+25 and +35) must not overwrite each other
+                async Task<bool> RunInwardAsync(int qty)
+                {
+                    using var ctx = CreateSqlContext(connStr);
+                    var svc = new InventoryServiceClass(
+                        new InventoryRepository(ctx),
+                        new DrugRepository(ctx),
+                        new SupplierRepository(ctx),
+                        NullLogger<InventoryServiceClass>.Instance);
+                    var res = await svc.AddInventoryStockAsync(new CreateInventoryStockDto
+                    {
+                        SupplierId = supplier.SupplierId,
+                        DrugId = drug.DrugId,
+                        PurchasePrice = 9m,
+                        QuantitySupplied = qty
+                    });
+                    return res.Success;
+                }
+
+                var inwardResults = await Task.WhenAll(RunInwardAsync(25), RunInwardAsync(35));
+                Assert.That(inwardResults.All(x => x), Is.True);
+
+                using (var checkCtx = CreateSqlContext(connStr))
+                {
+                    var dbDrug = await checkCtx.Drugs.SingleAsync(d => d.DrugId == drug.DrugId);
+                    Assert.That(dbDrug.Quantity, Is.EqualTo(63)); // 3 + 25 + 35
+                }
+            }
+        }
+        catch (Exception ex) when (ex.Message.Contains("LocalDB", StringComparison.OrdinalIgnoreCase) ||
+                                   ex.Message.Contains("network-related", StringComparison.OrdinalIgnoreCase) ||
+                                   ex.InnerException?.Message.Contains("LocalDB", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            Assert.Ignore($"SQL Server LocalDB is not available in this environment: {ex.Message}");
+        }
+        finally
+        {
+            try
+            {
+                using var cleanupCtx = CreateSqlContext(connStr);
+                await cleanupCtx.Database.EnsureDeletedAsync();
+            }
+            catch
+            {
+                // Best-effort cleanup
+            }
+        }
+    }
 }

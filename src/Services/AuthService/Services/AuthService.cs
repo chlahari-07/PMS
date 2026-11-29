@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using AuthService.DTOs;
 using AuthService.Models;
 using AuthService.Repositories;
@@ -18,6 +19,11 @@ public interface IAuthService
 
 public class AuthService : IAuthService
 {
+    private static readonly Regex NameRegex = new(@"^[A-Za-z]{2,100}$", RegexOptions.Compiled);
+    private static readonly Regex AllowedEmailRegex = new(
+        @"^[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|pharmacy\.com|yahoo\.com)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private readonly IUserRepository _userRepository;
     private readonly JwtSettings _jwtSettings;
 
@@ -29,7 +35,25 @@ public class AuthService : IAuthService
 
     public async Task<ApiResponse<AuthResponseDto>> RegisterAsync(RegisterDto dto)
     {
-        if (await _userRepository.EmailExistsAsync(dto.Email))
+        if (string.IsNullOrWhiteSpace(dto.Name) || !NameRegex.IsMatch(dto.Name))
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult(
+                "Name must contain only English letters (A-Z, a-z) with length between 2 and 100 characters and no spaces, numbers, or special characters.");
+        }
+
+        var email = dto.Email?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(email) || !AllowedEmailRegex.IsMatch(email))
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult(
+                "Email must be a valid address from gmail.com, outlook.com, pharmacy.com, or yahoo.com.");
+        }
+
+        if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult(phoneError);
+        }
+
+        if (await _userRepository.EmailExistsAsync(email))
         {
             return ApiResponse<AuthResponseDto>.FailureResult(
                 "A user with this email address already exists.",
@@ -38,8 +62,8 @@ public class AuthService : IAuthService
 
         var user = new User
         {
-            Name = dto.Name.Trim(),
-            Email = dto.Email.Trim().ToLower(),
+            Name = dto.Name,
+            Email = email.ToLower(),
             PhoneNumber = dto.PhoneNumber.Trim(),
             PasswordHash = PasswordHasher.HashPassword(dto.Password),
             Role = UserRoles.Doctor,
@@ -92,20 +116,6 @@ public class AuthService : IAuthService
         {
             return ApiResponse<AuthResponseDto>.FailureResult(
                 "Account is deactivated. Please contact support.");
-        }
-
-        string selectedRole = dto.Role
-        switch
-        {
-            0 => UserRoles.Admin,
-            1 => UserRoles.Doctor,
-            _ => string.Empty
-        };
-
-        //Verify selected role matches database role
-        if(!user.Role.Equals(selectedRole, StringComparison.OrdinalIgnoreCase))
-        {
-            return ApiResponse<AuthResponseDto>.FailureResult("Selected role does not match your account.");
         }
 
         var token = JwtTokenGenerator.GenerateToken(

@@ -279,7 +279,8 @@ public class OrderServiceClass : IOrderService
                     DrugName = drug.DrugName,
                     Quantity = item.Quantity,
                     UnitPrice = drug.Price,
-                    UnitCost = drug.LatestPurchasePrice
+                    UnitCost = null,
+                    TotalCost = null
                 });
             }
 
@@ -291,6 +292,7 @@ public class OrderServiceClass : IOrderService
 
             var stockDeductRequest = new InterServiceDeductStockRequest
             {
+                OrderId = cart.OrderId,
                 Items = validatedOrderItems.Select(i => new InterServiceDeductStockItem
                 {
                     DrugId = i.DrugId,
@@ -298,12 +300,24 @@ public class OrderServiceClass : IOrderService
                 }).ToList()
             };
 
-            var stockDeducted = await _inventoryClient.DeductStockAsync(stockDeductRequest);
-            if (!stockDeducted)
+            var deductResult = await _inventoryClient.DeductStockWithCostsAsync(stockDeductRequest);
+            if (!deductResult.Success)
             {
                 return Failure<OrderResponseDto>(400,
                     "Checkout failed: inventory stock deduction failed or medicine is out of stock/expired.",
                     new List<string> { "InventoryService rejected stock deduction." });
+            }
+
+            var costByDrugId = deductResult.DrugCosts.ToDictionary(c => c.DrugId);
+            foreach (var item in validatedOrderItems)
+            {
+                if (costByDrugId.TryGetValue(item.DrugId, out var costInfo) && !costInfo.HasUnknownCost && costInfo.TotalCost.HasValue)
+                {
+                    item.TotalCost = Math.Round(costInfo.TotalCost.Value, 2, MidpointRounding.AwayFromZero);
+                    item.UnitCost = costInfo.UnitCost.HasValue
+                        ? Math.Round(costInfo.UnitCost.Value, 2, MidpointRounding.AwayFromZero)
+                        : (item.Quantity > 0 ? Math.Round(item.TotalCost.Value / item.Quantity, 2, MidpointRounding.AwayFromZero) : null);
+                }
             }
 
             try
@@ -322,6 +336,7 @@ public class OrderServiceClass : IOrderService
                             existingItem.Quantity = validated.Quantity;
                             existingItem.UnitPrice = validated.UnitPrice;
                             existingItem.UnitCost = validated.UnitCost;
+                            existingItem.TotalCost = validated.TotalCost;
                         }
                         else
                         {
@@ -350,8 +365,12 @@ public class OrderServiceClass : IOrderService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Order creation failed after stock deduction during checkout for DoctorId {DoctorId}. Releasing deducted stock.", doctorId);
-                await _inventoryClient.ReleaseStockAsync(stockDeductRequest);
+                _logger.LogError(ex, "Order creation failed after stock deduction during checkout for OrderId {OrderId}, DoctorId {DoctorId}. Releasing deducted stock.", cart.OrderId, doctorId);
+                var compensated = await _inventoryClient.ReleaseStockAsync(stockDeductRequest);
+                if (!compensated)
+                {
+                    _logger.LogCritical("COMPENSATION FAILED: Could not release deducted stock in InventoryService for OrderId {OrderId} after OrderService persistence failure.", cart.OrderId);
+                }
                 throw;
             }
         }
@@ -453,7 +472,11 @@ public class OrderServiceClass : IOrderService
                     })
                     .ToList();
 
-                var releaseRequest = new InterServiceDeductStockRequest { Items = aggregatedReleaseItems };
+                var releaseRequest = new InterServiceDeductStockRequest
+                {
+                    OrderId = order.OrderId,
+                    Items = aggregatedReleaseItems
+                };
                 var restored = await _inventoryClient.ReleaseStockAsync(releaseRequest);
                 if (!restored)
                 {
@@ -770,7 +793,8 @@ public class OrderServiceClass : IOrderService
             DrugName = oi.DrugName,
             Quantity = oi.Quantity,
             UnitPrice = oi.UnitPrice,
-            UnitCost = oi.UnitCost
+            UnitCost = oi.UnitCost,
+            TotalCost = oi.TotalCost
         }).ToList()
     };
 }

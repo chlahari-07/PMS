@@ -74,8 +74,8 @@ public static class DbInitializer
                 {
                     DrugName = "Paracetamol 500mg",
                     Description = "Pain reliever and a fever reducer (Acetaminophen)",
-                    Category = "Analgesics",
                     Price = 9.99m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-6),
                     ExpiryDate = DateTime.UtcNow.AddYears(2),
                     Quantity = 200,
                     MinimumStockQuantity = 20,
@@ -85,8 +85,8 @@ public static class DbInitializer
                 {
                     DrugName = "Amoxicillin 250mg",
                     Description = "Broad-spectrum penicillin antibiotic",
-                    Category = "Antibiotics",
                     Price = 18.50m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-4),
                     ExpiryDate = DateTime.UtcNow.AddYears(1),
                     Quantity = 150,
                     MinimumStockQuantity = 25,
@@ -96,8 +96,8 @@ public static class DbInitializer
                 {
                     DrugName = "Ibuprofen 400mg",
                     Description = "Nonsteroidal anti-inflammatory drug (NSAID)",
-                    Category = "Analgesics",
                     Price = 12.00m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-5),
                     ExpiryDate = DateTime.UtcNow.AddMonths(18),
                     Quantity = 300,
                     MinimumStockQuantity = 30,
@@ -107,8 +107,8 @@ public static class DbInitializer
                 {
                     DrugName = "Metformin 500mg",
                     Description = "Oral diabetes medicine for blood sugar control",
-                    Category = "Antidiabetic",
                     Price = 15.75m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-3),
                     ExpiryDate = DateTime.UtcNow.AddYears(2),
                     Quantity = 120,
                     MinimumStockQuantity = 20,
@@ -118,8 +118,8 @@ public static class DbInitializer
                 {
                     DrugName = "Azithromycin 500mg",
                     Description = "Macrolide antibiotic for respiratory tract infections",
-                    Category = "Antibiotics",
                     Price = 24.50m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-4),
                     ExpiryDate = DateTime.UtcNow.AddMonths(8),
                     Quantity = 10, // Below minimum 20 - low stock trigger
                     MinimumStockQuantity = 20,
@@ -129,8 +129,8 @@ public static class DbInitializer
                 {
                     DrugName = "Expired Aspirin 100mg",
                     Description = "Aspirin batch past expiry date for QA testing",
-                    Category = "Analgesics",
                     Price = 5.00m,
+                    ManufacturingDate = DateTime.UtcNow.AddMonths(-15),
                     ExpiryDate = DateTime.UtcNow.AddMonths(-3), // Expired 3 months ago
                     Quantity = 50,
                     MinimumStockQuantity = 15,
@@ -213,6 +213,60 @@ public static class DbInitializer
         else
         {
             logger.LogInformation("Inventory records already exist. Skipping inventory seeding.");
+        }
+
+        // 4. Reconcile StockBatches if empty (for InMemory or newly seeded DBs)
+        if (!await context.StockBatches.AnyAsync())
+        {
+            var drugs = await context.Drugs.ToListAsync();
+            var inventoriesByDrug = (await context.Inventories
+                .OrderBy(i => i.SupplyDate)
+                .ThenBy(i => i.InventoryId)
+                .ToListAsync())
+                .GroupBy(i => i.DrugId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var batchesToSeed = new List<StockBatch>();
+            foreach (var drug in drugs)
+            {
+                if (inventoriesByDrug.TryGetValue(drug.DrugId, out var drugInventories) &&
+                    drugInventories.Sum(i => i.QuantitySupplied) == drug.Quantity)
+                {
+                    foreach (var inv in drugInventories)
+                    {
+                        batchesToSeed.Add(new StockBatch
+                        {
+                            DrugId = inv.DrugId,
+                            InventoryId = inv.InventoryId,
+                            PurchasePrice = inv.PurchasePrice,
+                            InitialQuantity = inv.QuantitySupplied,
+                            RemainingQuantity = inv.QuantitySupplied,
+                            SupplyDate = inv.SupplyDate,
+                            IsOpeningStock = false
+                        });
+                    }
+                }
+                else if (drug.Quantity > 0)
+                {
+                    batchesToSeed.Add(new StockBatch
+                    {
+                        DrugId = drug.DrugId,
+                        InventoryId = null,
+                        PurchasePrice = null,
+                        InitialQuantity = drug.Quantity,
+                        RemainingQuantity = drug.Quantity,
+                        SupplyDate = drug.CreatedDate,
+                        IsOpeningStock = true
+                    });
+                }
+            }
+
+            if (batchesToSeed.Count > 0)
+            {
+                context.StockBatches.AddRange(batchesToSeed);
+                await context.SaveChangesAsync();
+                logger.LogInformation("StockBatch records initialized ({Count} batches).", batchesToSeed.Count);
+            }
         }
     }
 }

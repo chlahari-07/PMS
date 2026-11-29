@@ -68,7 +68,7 @@ public class DrugsController : ControllerBase
     }
 
     /// <summary>
-    /// Search drugs by name or category (Admin and Doctor)
+    /// Search drugs by name (Admin and Doctor)
     /// </summary>
     [HttpGet("search")]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
@@ -114,7 +114,12 @@ public class DrugsController : ControllerBase
         }
 
         var result = await _drugService.UpdateDrugAsync(id, dto);
-        if (!result.Success) return NotFound(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(result)
+                : BadRequest(result);
+        }
         return Ok(result);
     }
 
@@ -150,7 +155,7 @@ public class DrugsController : ControllerBase
     /// </summary>
     [InternalOrAdminAuthorize]
     [HttpPost("deduct-stock")]
-    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<DeductStockResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeductStock([FromBody] DeductStockRequestDto request)
@@ -229,6 +234,7 @@ public class SuppliersController : ControllerBase
         }
 
         var result = await _supplierService.CreateSupplierAsync(dto);
+        if (!result.Success) return BadRequest(result);
         return CreatedAtAction(nameof(GetSupplierById), new { id = result.Data!.SupplierId }, result);
     }
 

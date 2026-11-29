@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Common;
 
 namespace InventoryService.DTOs;
 
@@ -7,9 +8,9 @@ public class DrugDto
     public int DrugId { get; set; }
     public string DrugName { get; set; } = string.Empty;
     public string? Description { get; set; }
-    public string? Category { get; set; }
     public decimal Price { get; set; }
     public decimal? LatestPurchasePrice { get; set; }
+    public DateTime ManufacturingDate { get; set; }
     public DateTime ExpiryDate { get; set; }
     public int Quantity { get; set; }
     public int MinimumStockQuantity { get; set; }
@@ -18,7 +19,57 @@ public class DrugDto
     public bool IsExpired => ExpiryDate <= DateTime.UtcNow;
 }
 
-public class CreateDrugDto
+public static class DrugValidationHelper
+{
+    public static List<string> Validate(
+        decimal price,
+        int quantity,
+        int minimumStockQuantity,
+        DateTime manufacturingDate,
+        DateTime expiryDate)
+    {
+        var errors = new List<string>();
+        var today = DateTime.UtcNow.Date;
+
+        if (price <= 0)
+        {
+            errors.Add("Medicine price must be greater than zero.");
+        }
+
+        if (minimumStockQuantity < 5)
+        {
+            errors.Add("Minimum stock quantity must be at least 5.");
+        }
+
+        if (quantity <= 0)
+        {
+            errors.Add("Quantity must be greater than zero.");
+        }
+        else if (quantity <= minimumStockQuantity)
+        {
+            errors.Add("Quantity must be strictly greater than MinimumStockQuantity.");
+        }
+
+        if (manufacturingDate.Date > today)
+        {
+            errors.Add("Manufacturing date cannot be in the future.");
+        }
+
+        if (expiryDate.Date < today.AddDays(30))
+        {
+            errors.Add("Expiry date must be at least 30 days after the current date.");
+        }
+
+        if (manufacturingDate.Date >= expiryDate.Date)
+        {
+            errors.Add("Manufacturing date must be earlier than ExpiryDate.");
+        }
+
+        return errors;
+    }
+}
+
+public class CreateDrugDto : IValidatableObject
 {
     [Required(ErrorMessage = "Drug name is required.")]
     [StringLength(150, MinimumLength = 2)]
@@ -27,27 +78,35 @@ public class CreateDrugDto
     [MaxLength(500)]
     public string? Description { get; set; }
 
-    [MaxLength(100)]
-    public string? Category { get; set; }
-
     [Required]
     [Range(0.01, 100000.00, ErrorMessage = "Price must be greater than zero.")]
     public decimal Price { get; set; }
+
+    [Required(ErrorMessage = "Manufacturing date is required.")]
+    public DateTime ManufacturingDate { get; set; }
 
     [Required]
     public DateTime ExpiryDate { get; set; }
 
     [Required]
-    [Range(0, 1000000, ErrorMessage = "Quantity cannot be negative.")]
+    [Range(1, 1000000, ErrorMessage = "Quantity must be greater than zero.")]
     public int Quantity { get; set; }
 
-    [Range(0, 100000)]
+    [Range(5, 100000, ErrorMessage = "Minimum stock quantity must be at least 5.")]
     public int MinimumStockQuantity { get; set; } = 20;
 
     public bool IsAvailable { get; set; } = true;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        foreach (var error in DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate))
+        {
+            yield return new ValidationResult(error);
+        }
+    }
 }
 
-public class UpdateDrugDto
+public class UpdateDrugDto : IValidatableObject
 {
     [Required]
     [StringLength(150, MinimumLength = 2)]
@@ -56,24 +115,32 @@ public class UpdateDrugDto
     [MaxLength(500)]
     public string? Description { get; set; }
 
-    [MaxLength(100)]
-    public string? Category { get; set; }
-
     [Required]
-    [Range(0.01, 100000.00)]
+    [Range(0.01, 100000.00, ErrorMessage = "Price must be greater than zero.")]
     public decimal Price { get; set; }
+
+    [Required(ErrorMessage = "Manufacturing date is required.")]
+    public DateTime ManufacturingDate { get; set; }
 
     [Required]
     public DateTime ExpiryDate { get; set; }
 
     [Required]
-    [Range(0, 1000000)]
+    [Range(1, 1000000, ErrorMessage = "Quantity must be greater than zero.")]
     public int Quantity { get; set; }
 
-    [Range(0, 100000)]
+    [Range(5, 100000, ErrorMessage = "Minimum stock quantity must be at least 5.")]
     public int MinimumStockQuantity { get; set; } = 20;
 
     public bool IsAvailable { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        foreach (var error in DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate))
+        {
+            yield return new ValidationResult(error);
+        }
+    }
 }
 
 public class SupplierDto
@@ -96,9 +163,8 @@ public class CreateSupplierDto
     [StringLength(150)]
     public string Email { get; set; } = string.Empty;
 
-    [Required]
-    [Phone]
-    [StringLength(20)]
+    [Required(ErrorMessage = "Phone number is required.")]
+    [ValidPhoneNumber]
     public string PhoneNumber { get; set; } = string.Empty;
 
     [Required]
@@ -151,7 +217,23 @@ public class DeductStockItemDto
 
 public class DeductStockRequestDto
 {
+    public int? OrderId { get; set; }
     public List<DeductStockItemDto> Items { get; set; } = new();
+}
+
+public class DeductedDrugCostDto
+{
+    public int DrugId { get; set; }
+    public int Quantity { get; set; }
+    public decimal? TotalCost { get; set; }
+    public decimal? UnitCost { get; set; }
+    public bool HasUnknownCost { get; set; }
+}
+
+public class DeductStockResultDto
+{
+    public int? OrderId { get; set; }
+    public List<DeductedDrugCostDto> DrugCosts { get; set; } = new();
 }
 
 public class StockCheckResultDto

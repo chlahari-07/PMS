@@ -278,7 +278,7 @@ public class SaleReportServiceTests
     }
 
     [Test]
-    public async Task GetSalesReport_ResolvesHistoricalInventoryCost_AndWarnsWhenMissing()
+    public async Task GetSalesReport_PrefersPersistedTotalCost_AndExcludesMissingCostFromProfit()
     {
         using var context = CreateDbContext();
         var orderDate = new DateTime(2026, 11, 15, 10, 0, 0, DateTimeKind.Utc);
@@ -292,37 +292,31 @@ public class SaleReportServiceTests
                     OrderDate = orderDate,
                     OrderStatus = OrderStatuses.PickedUp,
                     PaymentStatus = PaymentStatuses.Successful,
-                    TotalAmount = 60m,
+                    TotalAmount = 1220m,
                     OrderItems = new()
                     {
-                        new() { DrugId = 1, DrugName = "DrugBatch", Quantity = 2, UnitPrice = 20m, UnitCost = null },
-                        new() { DrugId = 2, DrugName = "DrugMissing", Quantity = 1, UnitPrice = 20m, UnitCost = null }
+                        // 120 units @ ₹5.3333... avg, exact TotalCost = 640.00 (must not round to 639.60)
+                        new() { DrugId = 1, DrugName = "DrugBatch", Quantity = 120, UnitPrice = 10m, UnitCost = 5.33m, TotalCost = 640.00m },
+                        // Missing historical cost must not be treated as $0.00 profit
+                        new() { DrugId = 2, DrugName = "DrugMissing", Quantity = 1, UnitPrice = 20m, UnitCost = null, TotalCost = null }
                     }
                 }
             }, null));
 
-        var inventoryClient = new Mock<IInventoryDataClient>();
-        inventoryClient.Setup(c => c.GetAllInventoryAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ExternalDataResult<List<InterServiceInventoryDto>>(true, new List<InterServiceInventoryDto>
-            {
-                new() { InventoryId = 1, DrugId = 1, PurchasePrice = 7.00m, SupplyDate = orderDate.AddDays(-10) },
-                new() { InventoryId = 2, DrugId = 1, PurchasePrice = 11.00m, SupplyDate = orderDate.AddDays(-2) },
-                new() { InventoryId = 3, DrugId = 1, PurchasePrice = 15.00m, SupplyDate = orderDate.AddDays(5) }
-            }, null));
-
-        var service = CreateService(context, orderClient, inventoryClient);
+        var service = CreateService(context, orderClient);
         var result = await service.GetSalesReportAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalRevenue, Is.EqualTo(60.00m));
-        Assert.That(result.Response.Data.TotalPurchaseCost, Is.EqualTo(22.00m)); // 2 * 11.00
-        Assert.That(result.Response.Data.TotalProfit, Is.EqualTo(38.00m));
+        Assert.That(result.Response.Data!.TotalRevenue, Is.EqualTo(1220.00m));
+        Assert.That(result.Response.Data.TotalPurchaseCost, Is.EqualTo(640.00m));
+        Assert.That(result.Response.Data.TotalProfit, Is.EqualTo(560.00m)); // (1200 - 640); excludes missing-cost item
         Assert.That(result.Response.Data.Warnings, Is.Not.Empty);
         Assert.That(result.Response.Data.DrugWiseSales.Single(d => d.DrugId == 2).HasMissingCostData, Is.True);
+        Assert.That(result.Response.Data.DrugWiseSales.Single(d => d.DrugId == 2).TotalProfit, Is.EqualTo(0m));
     }
 
     [Test]
-    public async Task GetSalesReport_WhenOrderOrInventoryServiceFails_Returns503()
+    public async Task GetSalesReport_WhenOrderServiceFails_Returns503()
     {
         using var context = CreateDbContext();
         var orderClient = new Mock<IOrderDataClient>();
@@ -332,27 +326,6 @@ public class SaleReportServiceTests
         var service = CreateService(context, orderClient);
         var fail1 = await service.GetSalesReportAsync();
         Assert.That(fail1.StatusCode, Is.EqualTo(503));
-
-        orderClient.Setup(c => c.GetAllOrdersAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ExternalDataResult<List<InterServiceOrderDetailsDto>>(true, new List<InterServiceOrderDetailsDto>
-            {
-                new()
-                {
-                    OrderId = 1,
-                    OrderDate = DateTime.UtcNow,
-                    OrderStatus = OrderStatuses.PickedUp,
-                    PaymentStatus = PaymentStatuses.Successful,
-                    OrderItems = new() { new() { DrugId = 1, DrugName = "D", Quantity = 1, UnitPrice = 10m, UnitCost = null } }
-                }
-            }, null));
-
-        var inventoryClient = new Mock<IInventoryDataClient>();
-        inventoryClient.Setup(c => c.GetAllInventoryAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ExternalDataResult<List<InterServiceInventoryDto>>(false, null, "Inventory down"));
-
-        var service2 = CreateService(context, orderClient, inventoryClient);
-        var fail2 = await service2.GetSalesReportAsync();
-        Assert.That(fail2.StatusCode, Is.EqualTo(503));
     }
 
     [Test]
@@ -767,7 +740,7 @@ public class SaleReportServiceTests
     }
 
     [Test]
-    public async Task GetTopSellingDrugs_WhenOrderOrInventoryServiceFails_Returns503()
+    public async Task GetTopSellingDrugs_WhenOrderServiceFails_Returns503()
     {
         using var context = CreateDbContext();
         var orderClient = new Mock<IOrderDataClient>();
@@ -777,27 +750,6 @@ public class SaleReportServiceTests
         var service = CreateService(context, orderClient);
         var orderFail = await service.GetTopSellingDrugsAsync();
         Assert.That(orderFail.StatusCode, Is.EqualTo(503));
-
-        orderClient.Setup(c => c.GetAllOrdersAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ExternalDataResult<List<InterServiceOrderDetailsDto>>(true, new List<InterServiceOrderDetailsDto>
-            {
-                new()
-                {
-                    OrderId = 1,
-                    OrderDate = DateTime.UtcNow,
-                    OrderStatus = OrderStatuses.PickedUp,
-                    PaymentStatus = PaymentStatuses.Successful,
-                    OrderItems = new() { new() { DrugId = 1, DrugName = "D", Quantity = 1, UnitPrice = 10m, UnitCost = null } }
-                }
-            }, null));
-
-        var inventoryClient = new Mock<IInventoryDataClient>();
-        inventoryClient.Setup(c => c.GetAllInventoryAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ExternalDataResult<List<InterServiceInventoryDto>>(false, null, "Inventory down"));
-
-        var service2 = CreateService(context, orderClient, inventoryClient);
-        var invFail = await service2.GetTopSellingDrugsAsync();
-        Assert.That(invFail.StatusCode, Is.EqualTo(503));
     }
 
     [Test]

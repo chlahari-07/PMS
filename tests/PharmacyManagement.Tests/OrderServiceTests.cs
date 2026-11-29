@@ -121,8 +121,15 @@ public class OrderServiceTests
                 IsAvailable = true,
                 ExpiryDate = DateTime.UtcNow.AddMonths(12)
             });
-        inventoryClient.Setup(c => c.DeductStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+        inventoryClient.Setup(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InterServiceDeductStockResult
+            {
+                Success = true,
+                DrugCosts = new List<InterServiceDeductedDrugCost>
+                {
+                    new() { DrugId = 1, Quantity = 4, TotalCost = 24.00m, UnitCost = 6.00m, HasUnknownCost = false }
+                }
+            });
 
         var service = new OrderServiceClass(repo, inventoryClient.Object, paymentClient.Object, NullLogger<OrderServiceClass>.Instance);
 
@@ -139,11 +146,12 @@ public class OrderServiceTests
         Assert.That(checkout.Response.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Pending));
         Assert.That(checkout.Response.Data.TotalAmount, Is.EqualTo(50.00m));
         Assert.That(checkout.Response.Data.OrderItems[0].UnitCost, Is.EqualTo(6.00m));
+        Assert.That(checkout.Response.Data.OrderItems[0].TotalCost, Is.EqualTo(24.00m));
 
         // Cart is cleared after checkout
         var cartAfter = await service.GetCartAsync(2);
         Assert.That(cartAfter.Response.Data!.Items, Is.Empty);
-        inventoryClient.Verify(c => c.DeductStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+        inventoryClient.Verify(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]
@@ -165,8 +173,15 @@ public class OrderServiceTests
                 IsAvailable = true,
                 ExpiryDate = DateTime.UtcNow.AddYears(1)
             });
-        inventoryClient.Setup(c => c.DeductStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+        inventoryClient.Setup(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InterServiceDeductStockResult
+            {
+                Success = true,
+                DrugCosts = new List<InterServiceDeductedDrugCost>
+                {
+                    new() { DrugId = 1, Quantity = 4, TotalCost = 24.00m, UnitCost = 6.00m, HasUnknownCost = false }
+                }
+            });
         inventoryClient.Setup(c => c.ReleaseStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
@@ -224,8 +239,15 @@ public class OrderServiceTests
                 IsAvailable = true,
                 ExpiryDate = DateTime.UtcNow.AddYears(1)
             });
-        inventoryClient.Setup(c => c.DeductStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+        inventoryClient.Setup(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InterServiceDeductStockResult
+            {
+                Success = true,
+                DrugCosts = new List<InterServiceDeductedDrugCost>
+                {
+                    new() { DrugId = 1, Quantity = 4, TotalCost = 24.00m, UnitCost = 6.00m, HasUnknownCost = false }
+                }
+            });
         inventoryClient.Setup(c => c.ReleaseStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 

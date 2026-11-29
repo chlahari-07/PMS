@@ -20,6 +20,14 @@ public interface IDrugRepository
     Task<bool> ExistsAsync(int drugId);
     Task<decimal?> GetLatestPurchasePriceAsync(int drugId);
     Task<Dictionary<int, decimal>> GetLatestPurchasePricesAsync();
+    Task<bool> TryDeductDrugStockAtomicAsync(int drugId, int quantity);
+    Task<bool> TryIncrementDrugStockAtomicAsync(int drugId, int quantityToAdd);
+    Task<List<StockBatch>> GetAvailableBatchesFifoAsync(int drugId);
+    Task<bool> TryDeductBatchAtomicAsync(int stockBatchId, int quantity);
+    Task TryRestoreBatchAtomicAsync(int stockBatchId, int quantity);
+    Task AddStockBatchAsync(StockBatch batch);
+    Task<List<OrderBatchAllocation>> GetAllocationsByOrderIdAsync(int orderId);
+    Task AddOrderBatchAllocationsAsync(IEnumerable<OrderBatchAllocation> allocations);
 }
 
 public class DrugRepository : IDrugRepository
@@ -160,6 +168,161 @@ public class DrugRepository : IDrugRepository
         }
         return result;
     }
+
+    public async Task<bool> TryDeductDrugStockAtomicAsync(int drugId, int quantity)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var drug = await _context.Drugs.FirstOrDefaultAsync(d => d.DrugId == drugId);
+            if (drug == null || !drug.IsAvailable || drug.ExpiryDate <= DateTime.UtcNow || drug.Quantity < quantity)
+            {
+                return false;
+            }
+
+            drug.Quantity -= quantity;
+            drug.IsAvailable = drug.Quantity > 0 && drug.ExpiryDate > DateTime.UtcNow;
+            drug.UpdatedDate = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+            return true;
+        }
+
+        var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE Drugs
+            SET Quantity = Quantity - {quantity},
+                IsAvailable = CASE
+                    WHEN (Quantity - {quantity}) > 0 AND ExpiryDate > GETUTCDATE() THEN CAST(1 AS bit)
+                    ELSE CAST(0 AS bit)
+                END,
+                UpdatedDate = GETUTCDATE()
+            WHERE DrugId = {drugId}
+              AND IsAvailable = 1
+              AND ExpiryDate > GETUTCDATE()
+              AND Quantity >= {quantity}
+            """);
+
+        return rowsAffected == 1;
+    }
+
+    public async Task<bool> TryIncrementDrugStockAtomicAsync(int drugId, int quantityToAdd)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var drug = await _context.Drugs.FirstOrDefaultAsync(d => d.DrugId == drugId);
+            if (drug == null || (long)drug.Quantity + quantityToAdd > int.MaxValue)
+            {
+                return false;
+            }
+
+            drug.Quantity += quantityToAdd;
+            drug.IsAvailable = drug.Quantity > 0 && drug.ExpiryDate > DateTime.UtcNow;
+            drug.UpdatedDate = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+            return true;
+        }
+
+        var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE Drugs
+            SET Quantity = Quantity + {quantityToAdd},
+                IsAvailable = CASE
+                    WHEN (Quantity + {quantityToAdd}) > 0 AND ExpiryDate > GETUTCDATE() THEN CAST(1 AS bit)
+                    ELSE IsAvailable
+                END,
+                UpdatedDate = GETUTCDATE()
+            WHERE DrugId = {drugId}
+              AND CAST(Quantity AS bigint) + {quantityToAdd} <= 2147483647
+            """);
+
+        return rowsAffected == 1;
+    }
+
+    public async Task<List<StockBatch>> GetAvailableBatchesFifoAsync(int drugId)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            return await _context.StockBatches
+                .Where(b => b.DrugId == drugId && b.RemainingQuantity > 0)
+                .OrderBy(b => b.SupplyDate)
+                .ThenBy(b => b.InventoryId ?? int.MaxValue)
+                .ThenBy(b => b.StockBatchId)
+                .ToListAsync();
+        }
+
+        return await _context.StockBatches
+            .FromSqlInterpolated($"""
+                SELECT *
+                FROM StockBatches WITH (UPDLOCK, ROWLOCK)
+                WHERE DrugId = {drugId} AND RemainingQuantity > 0
+                ORDER BY SupplyDate ASC, CASE WHEN InventoryId IS NULL THEN 1 ELSE 0 END ASC, InventoryId ASC, StockBatchId ASC
+                """)
+            .AsNoTracking()
+            .ToListAsync();
+    }
+
+    public async Task<bool> TryDeductBatchAtomicAsync(int stockBatchId, int quantity)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var batch = await _context.StockBatches.FirstOrDefaultAsync(b => b.StockBatchId == stockBatchId);
+            if (batch == null || batch.RemainingQuantity < quantity)
+            {
+                return false;
+            }
+
+            batch.RemainingQuantity -= quantity;
+            await _context.SaveChangesAsync();
+            return true;
+        }
+
+        var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE StockBatches
+            SET RemainingQuantity = RemainingQuantity - {quantity}
+            WHERE StockBatchId = {stockBatchId}
+              AND RemainingQuantity >= {quantity}
+            """);
+
+        return rowsAffected == 1;
+    }
+
+    public async Task TryRestoreBatchAtomicAsync(int stockBatchId, int quantity)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var batch = await _context.StockBatches.FirstOrDefaultAsync(b => b.StockBatchId == stockBatchId);
+            if (batch != null)
+            {
+                batch.RemainingQuantity += quantity;
+                await _context.SaveChangesAsync();
+            }
+            return;
+        }
+
+        await _context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE StockBatches
+            SET RemainingQuantity = RemainingQuantity + {quantity}
+            WHERE StockBatchId = {stockBatchId}
+            """);
+    }
+
+    public async Task AddStockBatchAsync(StockBatch batch)
+    {
+        await _context.StockBatches.AddAsync(batch);
+        await _context.SaveChangesAsync();
+    }
+
+    public async Task<List<OrderBatchAllocation>> GetAllocationsByOrderIdAsync(int orderId)
+    {
+        return await _context.OrderBatchAllocations
+            .Where(a => a.OrderId == orderId)
+            .OrderBy(a => a.DrugId)
+            .ThenBy(a => a.OrderBatchAllocationId)
+            .ToListAsync();
+    }
+
+    public async Task AddOrderBatchAllocationsAsync(IEnumerable<OrderBatchAllocation> allocations)
+    {
+        await _context.OrderBatchAllocations.AddRangeAsync(allocations);
+        await _context.SaveChangesAsync();
+    }
 }
 
 public interface ISupplierRepository
@@ -225,7 +388,7 @@ public interface IInventoryRepository
     Task<IEnumerable<Inventory>> GetAllWithDetailsAsync();
     Task<Inventory?> GetByIdAsync(int inventoryId);
     Task<Inventory> AddAsync(Inventory inventory);
-    Task<Inventory> AddStockAtomicAsync(Inventory inventory, Drug drug);
+    Task<Inventory> AddStockAtomicAsync(Inventory inventory, StockBatch batch, int drugId, int quantitySupplied);
 }
 
 public class InventoryRepository : IInventoryRepository
@@ -263,25 +426,68 @@ public class InventoryRepository : IInventoryRepository
         return inventory;
     }
 
-    public async Task<Inventory> AddStockAtomicAsync(Inventory inventory, Drug drug)
+    public async Task<Inventory> AddStockAtomicAsync(Inventory inventory, StockBatch batch, int drugId, int quantitySupplied)
     {
-        if (!_context.Database.IsRelational())
+        async Task<Inventory> ExecuteCoreAsync()
         {
             await _context.Inventories.AddAsync(inventory);
-            _context.Drugs.Update(drug);
             await _context.SaveChangesAsync();
+
+            batch.InventoryId = inventory.InventoryId;
+            await _context.StockBatches.AddAsync(batch);
+
+            if (!_context.Database.IsRelational())
+            {
+                var drug = await _context.Drugs.FirstOrDefaultAsync(d => d.DrugId == drugId)
+                    ?? throw new InvalidOperationException($"Drug with ID {drugId} was not found.");
+                if ((long)drug.Quantity + quantitySupplied > int.MaxValue)
+                {
+                    throw new InvalidOperationException("Stock quantity overflow.");
+                }
+
+                drug.Quantity += quantitySupplied;
+                if (drug.Quantity > 0 && drug.ExpiryDate > DateTime.UtcNow)
+                {
+                    drug.IsAvailable = true;
+                }
+                drug.UpdatedDate = DateTime.UtcNow;
+                await _context.SaveChangesAsync();
+                return inventory;
+            }
+
+            await _context.SaveChangesAsync();
+            var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE Drugs
+                SET Quantity = Quantity + {quantitySupplied},
+                    IsAvailable = CASE
+                        WHEN (Quantity + {quantitySupplied}) > 0 AND ExpiryDate > GETUTCDATE() THEN CAST(1 AS bit)
+                        ELSE IsAvailable
+                    END,
+                    UpdatedDate = GETUTCDATE()
+                WHERE DrugId = {drugId}
+                  AND CAST(Quantity AS bigint) + {quantitySupplied} <= 2147483647
+                """);
+
+            if (rowsAffected != 1)
+            {
+                throw new InvalidOperationException($"Failed to increment stock for DrugId {drugId} (missing drug or quantity overflow).");
+            }
+
             return inventory;
+        }
+
+        if (!_context.Database.IsRelational())
+        {
+            return await ExecuteCoreAsync();
         }
 
         var strategy = _context.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
             await using var transaction = await _context.Database.BeginTransactionAsync();
-            await _context.Inventories.AddAsync(inventory);
-            _context.Drugs.Update(drug);
-            await _context.SaveChangesAsync();
+            var created = await ExecuteCoreAsync();
             await transaction.CommitAsync();
-            return inventory;
+            return created;
         });
     }
 }

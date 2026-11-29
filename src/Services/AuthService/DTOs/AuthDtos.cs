@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Common;
 
 namespace AuthService.DTOs;
 
@@ -6,16 +7,17 @@ public class RegisterDto
 {
     [Required(ErrorMessage = "Name is required.")]
     [StringLength(100, MinimumLength = 2, ErrorMessage = "Name must be between 2 and 100 characters.")]
+    [RegularExpression(@"^[A-Za-z]{2,100}$", ErrorMessage = "Name must contain only English letters (A-Z, a-z) with no numbers, spaces, or special characters.")]
     public string Name { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Email is required.")]
     [EmailAddress(ErrorMessage = "Invalid email format.")]
     [StringLength(150)]
+    [RegularExpression(@"^(?i)[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|pharmacy\.com|yahoo\.com)$", ErrorMessage = "Email must be a valid address from gmail.com, outlook.com, pharmacy.com, or yahoo.com.")]
     public string Email { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Phone number is required.")]
-    [Phone(ErrorMessage = "Invalid phone number format.")]
-    [StringLength(20)]
+    [ValidPhoneNumber]
     public string PhoneNumber { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Password is required.")]
@@ -31,9 +33,6 @@ public class LoginDto
 
     [Required(ErrorMessage = "Password is required.")]
     public string Password { get; set; } = string.Empty;
-    [Required(ErrorMessage = "Please select a role.")]
-    [Range(0,1, ErrorMessage = "Role must be 0 (Admin) or 1 (Doctor).")]
-    public int Role {get;set;}
 }
 
 public class AuthResponseDto

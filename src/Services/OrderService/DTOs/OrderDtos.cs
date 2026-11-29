@@ -49,6 +49,7 @@ public class OrderItemResponseDto
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal? UnitCost { get; set; }
+    public decimal? TotalCost { get; set; }
     public decimal SubTotal => Quantity * UnitPrice;
 }
 
@@ -101,7 +102,29 @@ public class InterServiceDeductStockItem
 
 public class InterServiceDeductStockRequest
 {
+    public int? OrderId { get; set; }
     public List<InterServiceDeductStockItem> Items { get; set; } = new();
+}
+
+public class InterServiceDeductedDrugCost
+{
+    public int DrugId { get; set; }
+    public int Quantity { get; set; }
+    public decimal? TotalCost { get; set; }
+    public decimal? UnitCost { get; set; }
+    public bool HasUnknownCost { get; set; }
+}
+
+public class InterServiceDeductStockData
+{
+    public int? OrderId { get; set; }
+    public List<InterServiceDeductedDrugCost> DrugCosts { get; set; } = new();
+}
+
+public class InterServiceDeductStockResult
+{
+    public bool Success { get; set; }
+    public List<InterServiceDeductedDrugCost> DrugCosts { get; set; } = new();
 }
 
 public class DrugValidationDto
