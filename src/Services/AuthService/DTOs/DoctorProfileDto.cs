@@ -19,7 +19,9 @@ public class DoctorOrderDto
  
     public decimal TotalAmount { get; set; }
  
-    public string Status { get; set; } = string.Empty;
+    public string OrderStatus { get; set; } = string.Empty;
+
+    public string PaymentStatus { get; set; } = string.Empty;
  
     public List<DoctorOrderItemDto> OrderItems { get; set; } = new();
 }

@@ -1,13 +1,14 @@
+using Common;
 using InventoryService.DTOs;
 using InventoryService.Models;
 using InventoryService.Repositories;
-using PharmacyManagement.Common.Models;
+using Microsoft.Extensions.Logging;
 
 namespace InventoryService.Services;
 
 public interface IDrugService
 {
-    Task<ApiResponse<IEnumerable<DrugDto>>> GetAllDrugsAsync(bool availableOnly = false);
+    Task<ApiResponse<IEnumerable<DrugDto>>> GetAllDrugsAsync();
     Task<ApiResponse<DrugDto>> GetDrugByIdAsync(int drugId);
     Task<ApiResponse<IEnumerable<DrugDto>>> GetLowStockDrugsAsync();
     Task<ApiResponse<IEnumerable<DrugDto>>> GetExpiredDrugsAsync();
@@ -23,16 +24,19 @@ public interface IDrugService
 public class DrugService : IDrugService
 {
     private readonly IDrugRepository _drugRepository;
+    private readonly ILogger<DrugService> _logger;
 
-    public DrugService(IDrugRepository drugRepository)
+    public DrugService(IDrugRepository drugRepository, ILogger<DrugService> logger)
     {
         _drugRepository = drugRepository;
+        _logger = logger;
     }
 
-    public async Task<ApiResponse<IEnumerable<DrugDto>>> GetAllDrugsAsync(bool availableOnly = false)
+    public async Task<ApiResponse<IEnumerable<DrugDto>>> GetAllDrugsAsync()
     {
-        var drugs = await _drugRepository.GetAllAsync(availableOnly);
-        var dtos = drugs.Select(MapToDto);
+        var drugs = await _drugRepository.GetAllAsync();
+        var latestPrices = await _drugRepository.GetLatestPurchasePricesAsync();
+        var dtos = drugs.Select(d => MapToDto(d, latestPrices.TryGetValue(d.DrugId, out var p) ? p : null));
         return ApiResponse<IEnumerable<DrugDto>>.SuccessResult(dtos, "Drugs retrieved successfully.");
     }
 
@@ -43,27 +47,28 @@ public class DrugService : IDrugService
         {
             return ApiResponse<DrugDto>.FailureResult($"Drug with ID {drugId} was not found.");
         }
-        return ApiResponse<DrugDto>.SuccessResult(MapToDto(drug));
+        var latestPrice = await _drugRepository.GetLatestPurchasePriceAsync(drugId);
+        return ApiResponse<DrugDto>.SuccessResult(MapToDto(drug, latestPrice));
     }
 
     public async Task<ApiResponse<IEnumerable<DrugDto>>> GetLowStockDrugsAsync()
     {
         var drugs = await _drugRepository.GetLowStockAsync();
-        var dtos = drugs.Select(MapToDto);
+        var dtos = drugs.Select(d => MapToDto(d));
         return ApiResponse<IEnumerable<DrugDto>>.SuccessResult(dtos, "Low stock medicines retrieved successfully.");
     }
 
     public async Task<ApiResponse<IEnumerable<DrugDto>>> GetExpiredDrugsAsync()
     {
         var drugs = await _drugRepository.GetExpiredAsync();
-        var dtos = drugs.Select(MapToDto);
+        var dtos = drugs.Select(d => MapToDto(d));
         return ApiResponse<IEnumerable<DrugDto>>.SuccessResult(dtos, "Expired medicines retrieved successfully.");
     }
 
     public async Task<ApiResponse<IEnumerable<DrugDto>>> SearchDrugsAsync(string? drugName)
     {
         var drugs = await _drugRepository.SearchAsync(drugName);
-        var dtos = drugs.Select(MapToDto);
+        var dtos = drugs.Select(d => MapToDto(d));
         return ApiResponse<IEnumerable<DrugDto>>.SuccessResult(dtos, "Matching drugs retrieved successfully.");
     }
 
@@ -133,17 +138,29 @@ public class DrugService : IDrugService
     public async Task<ApiResponse<StockCheckResultDto>> CheckAvailabilityAsync(DeductStockRequestDto request)
     {
         var result = new StockCheckResultDto { IsAvailable = true };
+        if (request?.Items == null || !request.Items.Any())
+        {
+            result.IsAvailable = false;
+            result.OutOfStockItems.Add("No items provided.");
+            return ApiResponse<StockCheckResultDto>.SuccessResult(result);
+        }
 
-        foreach (var item in request.Items)
+        // Aggregate quantities for duplicate DrugIds in the same request
+        var aggregatedItems = request.Items
+            .GroupBy(i => i.DrugId)
+            .Select(g => new { DrugId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
+            .ToList();
+
+        foreach (var item in aggregatedItems)
         {
             var drug = await _drugRepository.GetByIdAsync(item.DrugId);
-            if (drug == null || !drug.IsAvailable || drug.Quantity < item.Quantity || drug.ExpiryDate <= DateTime.UtcNow)
+            if (drug == null || !drug.IsAvailable || drug.Quantity < item.TotalQuantity || drug.ExpiryDate <= DateTime.UtcNow)
             {
                 result.IsAvailable = false;
                 result.OutOfStockItems.Add(
                     drug == null
                         ? $"Drug ID {item.DrugId} does not exist."
-                        : $"{drug.DrugName}: requested {item.Quantity}, only {drug.Quantity} in stock (Available: {drug.IsAvailable}).");
+                        : $"{drug.DrugName}: requested {item.TotalQuantity}, available {drug.Quantity} (Available: {drug.IsAvailable}, Expiry: {drug.ExpiryDate:yyyy-MM-dd}).");
             }
         }
 
@@ -157,81 +174,130 @@ public class DrugService : IDrugService
             return ApiResponse<bool>.FailureResult("No items provided for stock deduction.");
         }
 
-        // Validate that all quantities are strictly positive
-        if (request.Items.Any(i => i.Quantity <= 0))
+        if (request.Items.Any(i => i.DrugId <= 0 || i.Quantity <= 0))
         {
-            return ApiResponse<bool>.FailureResult("Quantity to deduct must be strictly greater than zero for all items.");
+            return ApiResponse<bool>.FailureResult("All items must have a valid DrugId and quantity strictly greater than zero.");
         }
 
-        // First verify availability and expiry for all items
-        var check = await CheckAvailabilityAsync(request);
-        if (!check.Data!.IsAvailable)
+        // Aggregate duplicate DrugIds so total requested quantity is checked and deducted atomically
+        var aggregated = request.Items
+            .GroupBy(i => i.DrugId)
+            .Select(g => new { DrugId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
+            .ToList();
+
+        ApiResponse<bool>? result = null;
+        await _drugRepository.ExecuteInTransactionAsync(async () =>
         {
-            return ApiResponse<bool>.FailureResult("Cannot deduct stock. Some items are unavailable, expired, or have insufficient stock.", check.Data.OutOfStockItems);
-        }
+            var drugs = (await _drugRepository.GetByIdsAsync(aggregated.Select(a => a.DrugId)))
+                .ToDictionary(d => d.DrugId);
 
-        // Atomic double-check and deduction to prevent negative stock
-        foreach (var item in request.Items)
-        {
-            var drug = await _drugRepository.GetByIdAsync(item.DrugId);
-            if (drug == null)
+            var errors = new List<string>();
+            foreach (var item in aggregated)
             {
-                return ApiResponse<bool>.FailureResult($"Drug with ID {item.DrugId} was not found.");
+                if (!drugs.TryGetValue(item.DrugId, out var drug))
+                {
+                    errors.Add($"Drug with ID {item.DrugId} was not found.");
+                    continue;
+                }
+
+                if (drug.ExpiryDate <= DateTime.UtcNow)
+                {
+                    errors.Add($"Drug '{drug.DrugName}' has expired ({drug.ExpiryDate:yyyy-MM-dd}).");
+                    continue;
+                }
+
+                if (!drug.IsAvailable || drug.Quantity < item.TotalQuantity)
+                {
+                    errors.Add($"Insufficient stock for '{drug.DrugName}'. Requested: {item.TotalQuantity}, Available: {drug.Quantity}.");
+                }
             }
 
-            if (drug.Quantity < item.Quantity)
+            if (errors.Count > 0)
             {
-                return ApiResponse<bool>.FailureResult(
-                    $"Insufficient stock for '{drug.DrugName}'. Requested: {item.Quantity}, Available: {drug.Quantity}. Stock cannot become negative.");
+                result = ApiResponse<bool>.FailureResult(
+                    "Cannot deduct stock. Some items are unavailable, expired, or have insufficient stock.",
+                    errors);
+                return;
             }
 
-            drug.Quantity -= item.Quantity;
-            if (drug.Quantity == 0)
+            foreach (var item in aggregated)
             {
-                drug.IsAvailable = false;
+                var drug = drugs[item.DrugId];
+                drug.Quantity -= item.TotalQuantity;
+                if (drug.Quantity == 0)
+                {
+                    drug.IsAvailable = false;
+                }
+                drug.UpdatedDate = DateTime.UtcNow;
             }
-            drug.UpdatedDate = DateTime.UtcNow;
-            await _drugRepository.UpdateAsync(drug);
-        }
 
-        return ApiResponse<bool>.SuccessResult(true, "Stock deducted successfully.");
+            await _drugRepository.SaveChangesAsync();
+            result = ApiResponse<bool>.SuccessResult(true, "Stock deducted successfully.");
+        });
+
+        return result ?? ApiResponse<bool>.FailureResult("Stock deduction failed.");
     }
 
     public async Task<ApiResponse<bool>> RestoreStockAsync(DeductStockRequestDto request)
     {
         if (request?.Items == null || !request.Items.Any())
         {
-            return ApiResponse<bool>.SuccessResult(true, "No items to restore.");
+            return ApiResponse<bool>.FailureResult("No items provided for stock restoration.");
         }
 
-        // Validate positive restoration quantities
-        if (request.Items.Any(i => i.Quantity <= 0))
+        if (request.Items.Any(i => i.DrugId <= 0 || i.Quantity <= 0))
         {
-            return ApiResponse<bool>.FailureResult("Quantity to restore must be strictly greater than zero.");
+            return ApiResponse<bool>.FailureResult("All items must have a valid DrugId and quantity strictly greater than zero.");
         }
 
-        foreach (var item in request.Items)
+        var aggregated = request.Items
+            .GroupBy(i => i.DrugId)
+            .Select(g => new { DrugId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
+            .ToList();
+
+        ApiResponse<bool>? result = null;
+        await _drugRepository.ExecuteInTransactionAsync(async () =>
         {
-            var drug = await _drugRepository.GetByIdAsync(item.DrugId);
-            if (drug != null)
+            var drugs = (await _drugRepository.GetByIdsAsync(aggregated.Select(a => a.DrugId)))
+                .ToDictionary(d => d.DrugId);
+
+            // Fail atomically if any Drug record is missing — never report success when a drug is missing
+            var missingDrugIds = aggregated
+                .Where(a => !drugs.ContainsKey(a.DrugId))
+                .Select(a => a.DrugId)
+                .ToList();
+
+            if (missingDrugIds.Count > 0)
             {
-                drug.Quantity += item.Quantity;
-                drug.IsAvailable = drug.Quantity > 0 && drug.ExpiryDate.Date >= DateTime.UtcNow.Date;
-                drug.UpdatedDate = DateTime.UtcNow;
-                await _drugRepository.UpdateAsync(drug);
+                _logger.LogWarning("Stock restoration aborted. Missing Drug IDs: {MissingDrugIds}", string.Join(", ", missingDrugIds));
+                result = ApiResponse<bool>.FailureResult(
+                    $"Cannot restore stock: Drug ID(s) {string.Join(", ", missingDrugIds)} not found.");
+                return;
             }
-        }
 
-        return ApiResponse<bool>.SuccessResult(true, "Stock restored successfully.");
+            foreach (var item in aggregated)
+            {
+                var drug = drugs[item.DrugId];
+                drug.Quantity += item.TotalQuantity;
+                drug.IsAvailable = drug.Quantity > 0 && drug.ExpiryDate > DateTime.UtcNow;
+                drug.UpdatedDate = DateTime.UtcNow;
+            }
+
+            await _drugRepository.SaveChangesAsync();
+            result = ApiResponse<bool>.SuccessResult(true, "Stock restored successfully.");
+        });
+
+        return result ?? ApiResponse<bool>.FailureResult("Stock restoration failed.");
     }
 
-    private static DrugDto MapToDto(Drug drug) => new()
+    private static DrugDto MapToDto(Drug drug, decimal? latestPurchasePrice = null) => new()
     {
         DrugId = drug.DrugId,
         DrugName = drug.DrugName,
         Description = drug.Description,
         Category = drug.Category,
         Price = drug.Price,
+        LatestPurchasePrice = latestPurchasePrice,
         ExpiryDate = drug.ExpiryDate,
         Quantity = drug.Quantity,
         MinimumStockQuantity = drug.MinimumStockQuantity,
@@ -328,6 +394,7 @@ public class SupplierService : ISupplierService
 public interface IInventoryService
 {
     Task<ApiResponse<IEnumerable<InventoryDto>>> GetAllInventoryAsync();
+    Task<ApiResponse<InventoryDto>> GetInventoryByIdAsync(int inventoryId);
     Task<ApiResponse<InventoryDto>> AddInventoryStockAsync(CreateInventoryStockDto dto);
 }
 
@@ -336,93 +403,143 @@ public class InventoryServiceClass : IInventoryService
     private readonly IInventoryRepository _inventoryRepository;
     private readonly IDrugRepository _drugRepository;
     private readonly ISupplierRepository _supplierRepository;
+    private readonly ILogger<InventoryServiceClass> _logger;
 
     public InventoryServiceClass(
         IInventoryRepository inventoryRepository,
         IDrugRepository drugRepository,
-        ISupplierRepository supplierRepository)
+        ISupplierRepository supplierRepository,
+        ILogger<InventoryServiceClass> logger)
     {
         _inventoryRepository = inventoryRepository;
         _drugRepository = drugRepository;
         _supplierRepository = supplierRepository;
+        _logger = logger;
     }
 
     public async Task<ApiResponse<IEnumerable<InventoryDto>>> GetAllInventoryAsync()
     {
-        var records = await _inventoryRepository.GetAllWithDetailsAsync();
-        var dtos = records.Select(i => new InventoryDto
+        try
         {
-            InventoryId = i.InventoryId,
-            SupplierId = i.SupplierId,
-            SupplierName = i.Supplier?.SupplierName ?? "Unknown",
-            DrugId = i.DrugId,
-            DrugName = i.Drug?.DrugName ?? "Unknown",
-            PurchasePrice = i.PurchasePrice,
-            QuantitySupplied = i.QuantitySupplied,
-            SupplyDate = i.SupplyDate,
-            BatchNumber = i.BatchNumber,
-            Notes = i.Notes
-        });
+            var records = await _inventoryRepository.GetAllWithDetailsAsync();
+            var dtos = records.Select(MapInventoryToDto).ToList();
+            return ApiResponse<IEnumerable<InventoryDto>>.SuccessResult(dtos, "Inventory records retrieved.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database error occurred while retrieving inventory records.");
+            throw;
+        }
+    }
 
-        return ApiResponse<IEnumerable<InventoryDto>>.SuccessResult(dtos, "Inventory records retrieved.");
+    public async Task<ApiResponse<InventoryDto>> GetInventoryByIdAsync(int inventoryId)
+    {
+        try
+        {
+            var record = await _inventoryRepository.GetByIdAsync(inventoryId);
+            if (record == null)
+            {
+                return ApiResponse<InventoryDto>.FailureResult($"Inventory record with ID {inventoryId} was not found.");
+            }
+            return ApiResponse<InventoryDto>.SuccessResult(MapInventoryToDto(record));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database error occurred while retrieving inventory record {InventoryId}.", inventoryId);
+            throw;
+        }
     }
 
     public async Task<ApiResponse<InventoryDto>> AddInventoryStockAsync(CreateInventoryStockDto dto)
     {
+        if (dto.SupplierId <= 0)
+        {
+            return ApiResponse<InventoryDto>.FailureResult("SupplierId must be greater than zero.");
+        }
+
+        if (dto.DrugId <= 0)
+        {
+            return ApiResponse<InventoryDto>.FailureResult("DrugId must be greater than zero.");
+        }
+
+        if (dto.PurchasePrice <= 0)
+        {
+            return ApiResponse<InventoryDto>.FailureResult("PurchasePrice must be greater than zero.");
+        }
+
+        if (dto.QuantitySupplied <= 0)
+        {
+            return ApiResponse<InventoryDto>.FailureResult("QuantitySupplied must be greater than zero.");
+        }
+
         var supplier = await _supplierRepository.GetByIdAsync(dto.SupplierId);
         if (supplier == null)
         {
-            return ApiResponse<InventoryDto>.FailureResult($"Supplier ID {dto.SupplierId} not found.");
+            return ApiResponse<InventoryDto>.FailureResult($"Supplier with ID {dto.SupplierId} was not found.");
         }
 
         var drug = await _drugRepository.GetByIdAsync(dto.DrugId);
         if (drug == null)
         {
-            return ApiResponse<InventoryDto>.FailureResult($"Drug ID {dto.DrugId} not found.");
+            return ApiResponse<InventoryDto>.FailureResult($"Drug with ID {dto.DrugId} was not found.");
         }
 
-        int quantity = dto.QuantitySupplied;
-        if (quantity <= 0)
-        {
-            return ApiResponse<InventoryDto>.FailureResult("Quantity supplied must be greater than zero.");
-        }
+        var supplyDate = dto.SupplyDate.HasValue && dto.SupplyDate.Value != default
+            ? dto.SupplyDate.Value
+            : DateTime.UtcNow;
 
         var inventory = new Inventory
         {
             SupplierId = dto.SupplierId,
             DrugId = dto.DrugId,
             PurchasePrice = dto.PurchasePrice,
-            QuantitySupplied = quantity,
-            SupplyDate = DateTime.UtcNow,
-            BatchNumber = dto.BatchNumber?.Trim(),
-            Notes = dto.Notes?.Trim()
+            QuantitySupplied = dto.QuantitySupplied,
+            SupplyDate = supplyDate
         };
 
-        var created = await _inventoryRepository.AddAsync(inventory);
-
-        // Update drug stock & availability
-        drug.Quantity += quantity;
+        // Update drug stock & availability atomically with inventory record creation
+        drug.Quantity += dto.QuantitySupplied;
         if (drug.Quantity > 0 && drug.ExpiryDate > DateTime.UtcNow)
         {
             drug.IsAvailable = true;
         }
         drug.UpdatedDate = DateTime.UtcNow;
-        await _drugRepository.UpdateAsync(drug);
 
-        var responseDto = new InventoryDto
+        try
         {
-            InventoryId = created.InventoryId,
-            SupplierId = created.SupplierId,
-            SupplierName = supplier.SupplierName,
-            DrugId = created.DrugId,
-            DrugName = drug.DrugName,
-            PurchasePrice = created.PurchasePrice,
-            QuantitySupplied = created.QuantitySupplied,
-            SupplyDate = created.SupplyDate,
-            BatchNumber = created.BatchNumber,
-            Notes = created.Notes
-        };
+            var created = await _inventoryRepository.AddStockAtomicAsync(inventory, drug);
 
-        return ApiResponse<InventoryDto>.SuccessResult(responseDto, "Stock added to inventory and drug quantity updated.");
+            var responseDto = new InventoryDto
+            {
+                InventoryId = created.InventoryId,
+                SupplierId = created.SupplierId,
+                SupplierName = supplier.SupplierName,
+                DrugId = created.DrugId,
+                DrugName = drug.DrugName,
+                PurchasePrice = created.PurchasePrice,
+                QuantitySupplied = created.QuantitySupplied,
+                SupplyDate = created.SupplyDate
+            };
+
+            return ApiResponse<InventoryDto>.SuccessResult(responseDto, "Stock added to inventory and drug quantity updated.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Database error occurred while adding inward inventory stock for DrugId {DrugId}, SupplierId {SupplierId}.",
+                dto.DrugId, dto.SupplierId);
+            throw;
+        }
     }
+
+    private static InventoryDto MapInventoryToDto(Inventory i) => new()
+    {
+        InventoryId = i.InventoryId,
+        SupplierId = i.SupplierId,
+        SupplierName = i.Supplier?.SupplierName ?? "Unknown",
+        DrugId = i.DrugId,
+        DrugName = i.Drug?.DrugName ?? "Unknown",
+        PurchasePrice = i.PurchasePrice,
+        QuantitySupplied = i.QuantitySupplied,
+        SupplyDate = i.SupplyDate
+    };
 }

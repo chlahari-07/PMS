@@ -1,9 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 using PaymentService.Data;
+using PaymentService.Middleware;
 using PaymentService.Repositories;
+using PaymentService.Security;
 using PaymentService.Services;
-using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,7 +17,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Pharmacy Management - Payment Service API (SIMULATED)",
         Version = "v1",
-        Description = "Microservice for Simulated 1:1 Order Payment Processing. IMPORTANT: Payment processing is completely simulated. No real money is transferred."
+        Description = "Microservice for Simulated 1:1 Order Payment Processing. No real money or external gateways are used."
     });
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -75,20 +76,6 @@ builder.Services.AddHttpClient<IOrderServiceClient, OrderServiceClient>(client =
     client.Timeout = TimeSpan.FromSeconds(10);
 });
 
-// Restrictive CORS
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
-    {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyHeader()
-              .AllowAnyMethod();
-    });
-});
-
 var app = builder.Build();
 
 // Seed initial data during startup
@@ -110,6 +97,9 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+app.UseMiddleware<GlobalExceptionMiddleware>();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -117,7 +107,6 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = "swagger";
 });
 
-app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 

@@ -1,13 +1,13 @@
 @echo off
 setlocal enabledelayedexpansion
-title Pharmacy Management System - Intelligent Readiness Launcher
+title Pharmacy Management System - Unified Launcher
 echo =====================================================================
 echo  PHARMACY MANAGEMENT SYSTEM - .NET 10 LAUNCHER
 echo  (5 Isolated Microservices + YARP API Gateway)
 echo =====================================================================
 echo.
 
-:: 1. Preliminary check for SQL Server default instace
+:: 1. Preliminary check for SQL Server default instance
 echo [Check] Verifying local SQL Server service...
 sc.exe query MSSQLSERVER >nul 2>&1
 if errorlevel 1 goto SQL_NOT_FOUND
@@ -17,9 +17,9 @@ goto SQL_CHECK_DONE
 
 :SQL_NOT_FOUND
 echo [WARNING] SQL Server service MSSQLSERVER was not found.
-echo Please check whether SQL Server is installed
+echo Please check whether SQL Server / LocalDB is installed.
 
-:SQL_CHECK_DONE 
+:SQL_CHECK_DONE
 echo.
 
 :: 2. Launch AuthService (Port 5001)
@@ -47,19 +47,25 @@ echo [6/6] Starting YARP API Gateway on port 5000...
 start "ApiGateway (Port 5000)" cmd /k "dotnet run --project src\ApiGateway"
 
 echo.
+echo Waiting for YARP API Gateway to become ready on http://localhost:5000...
+set /a retries=0
+:WAIT_GATEWAY
+set /a retries+=1
+curl.exe -fsS http://localhost:5000/health/ready >nul 2>&1
+if not errorlevel 1 goto GATEWAY_READY
+if !retries! geq 20 goto GATEWAY_READY
+timeout /t 1 /nobreak >nul
+goto WAIT_GATEWAY
+
+:GATEWAY_READY
+echo.
 echo =====================================================================
-echo  ALL 5 MICROSERVICES AND YARP GATEWAY ARE ONLINE AND READY!
-echo  OPENING UNIFIED SWAGGER AT: http://localhost:5000/
+echo  ALL 5 MICROSERVICES AND YARP GATEWAY ARE STARTING!
+echo  OPENING SINGLE UNIFIED SWAGGER UI AT: http://localhost:5000/swagger
 echo =====================================================================
-start http://localhost:5000
-start http://localhost:5001/swagger
-start http://localhost:5002/swagger
-start http://localhost:5003/swagger
-start http://localhost:5004/swagger
-start http://localhost:5005/swagger
+start "" "http://localhost:5000/swagger"
 
 echo.
 echo Press any key to exit this launcher window (microservices will continue running).
 pause >nul
 exit /b 0
-

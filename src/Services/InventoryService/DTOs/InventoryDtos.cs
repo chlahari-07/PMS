@@ -9,12 +9,13 @@ public class DrugDto
     public string? Description { get; set; }
     public string? Category { get; set; }
     public decimal Price { get; set; }
+    public decimal? LatestPurchasePrice { get; set; }
     public DateTime ExpiryDate { get; set; }
     public int Quantity { get; set; }
     public int MinimumStockQuantity { get; set; }
     public bool IsAvailable { get; set; }
     public bool IsLowStock => Quantity <= MinimumStockQuantity;
-    public bool IsExpired => ExpiryDate < DateTime.UtcNow;
+    public bool IsExpired => ExpiryDate <= DateTime.UtcNow;
 }
 
 public class CreateDrugDto
@@ -119,31 +120,27 @@ public class InventoryDto
     public decimal PurchasePrice { get; set; }
     public int QuantitySupplied { get; set; }
     public DateTime SupplyDate { get; set; }
-    public string? BatchNumber { get; set; }
-    public string? Notes { get; set; }
 }
 
 public class CreateInventoryStockDto
 {
-    [Required]
+    [Required(ErrorMessage = "SupplierId is required.")]
+    [Range(1, int.MaxValue, ErrorMessage = "SupplierId must be greater than zero.")]
     public int SupplierId { get; set; }
 
-    [Required]
+    [Required(ErrorMessage = "DrugId is required.")]
+    [Range(1, int.MaxValue, ErrorMessage = "DrugId must be greater than zero.")]
     public int DrugId { get; set; }
 
-    [Required]
-    [Range(0.01, 100000.00, ErrorMessage = "Purchase price must be positive.")]
+    [Required(ErrorMessage = "PurchasePrice is required.")]
+    [Range(0.01, 1000000.00, ErrorMessage = "Purchase price must be greater than zero.")]
     public decimal PurchasePrice { get; set; }
 
-    [Required]
-    [Range(1, 100000, ErrorMessage = "Quantity supplied must be at least 1.")]
+    [Required(ErrorMessage = "QuantitySupplied is required.")]
+    [Range(1, 1000000, ErrorMessage = "Quantity supplied must be greater than zero.")]
     public int QuantitySupplied { get; set; }
 
-    [MaxLength(100)]
-    public string? BatchNumber { get; set; }
-
-    [MaxLength(500)]
-    public string? Notes { get; set; }
+    public DateTime? SupplyDate { get; set; }
 }
 
 public class DeductStockItemDto

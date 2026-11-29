@@ -1,9 +1,10 @@
 using InventoryService.Data;
+using InventoryService.Middleware;
 using InventoryService.Repositories;
+using InventoryService.Security;
 using InventoryService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -72,20 +73,6 @@ builder.Services.AddScoped<IDrugService, DrugService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
 builder.Services.AddScoped<IInventoryService, InventoryServiceClass>();
 
-// Restrictive CORS
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
-    {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyHeader()
-              .AllowAnyMethod();
-    });
-});
-
 var app = builder.Build();
 
 // Seed initial data during startup
@@ -107,6 +94,9 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+app.UseMiddleware<GlobalExceptionMiddleware>();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -114,7 +104,6 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = "swagger";
 });
 
-app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 

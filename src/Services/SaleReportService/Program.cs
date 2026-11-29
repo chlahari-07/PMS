@@ -1,9 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using PharmacyManagement.Common.Security;
+using QuestPDF.Infrastructure;
 using SaleReportService.Data;
+using SaleReportService.Middleware;
 using SaleReportService.Repositories;
+using SaleReportService.Security;
 using SaleReportService.Services;
+
+QuestPDF.Settings.License = LicenseType.Community;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,7 +20,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Pharmacy Management - SaleReport Service API",
         Version = "v1",
-        Description = "Microservice for Sales Summary, Historical Reporting, Profit Margin Analysis & CSV Downloads"
+        Description = "Microservice for Sales Summary, Top-Selling Analytics, Pending Payments & PDF/Excel Downloads"
     });
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -65,27 +69,28 @@ builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
 
 // Register Repositories and Services
 builder.Services.AddScoped<ISaleReportRepository, SaleReportRepository>();
+builder.Services.AddScoped<ISaleReportService, SaleReportServiceClass>();
 
-// Register typed HttpClient for OrderService communication
+// Register typed HttpClients for OrderService and InventoryService communication
 var orderServiceUrl = builder.Configuration["ServiceUrls:OrderService"] ?? "http://localhost:5003";
-builder.Services.AddHttpClient<ISaleReportService, SaleReportServiceClass>(client =>
+builder.Services.AddHttpClient<IOrderDataClient, OrderDataClient>(client =>
 {
     client.BaseAddress = new Uri(orderServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(10);
 });
 
-// Restrictive CORS
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
+var inventoryServiceUrl = builder.Configuration["ServiceUrls:InventoryService"] ?? "http://localhost:5002";
+builder.Services.AddHttpClient<IInventoryDataClient, InventoryDataClient>(client =>
 {
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
-    {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyHeader()
-              .AllowAnyMethod();
-    });
+    client.BaseAddress = new Uri(inventoryServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+
+var paymentServiceUrl = builder.Configuration["ServiceUrls:PaymentService"] ?? "http://localhost:5004";
+builder.Services.AddHttpClient<IPaymentDataClient, PaymentDataClient>(client =>
+{
+    client.BaseAddress = new Uri(paymentServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(10);
 });
 
 var app = builder.Build();
@@ -109,6 +114,9 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+app.UseMiddleware<GlobalExceptionMiddleware>();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -116,7 +124,6 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = "swagger";
 });
 
-app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 

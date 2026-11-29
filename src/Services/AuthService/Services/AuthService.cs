@@ -1,8 +1,9 @@
 using AuthService.DTOs;
 using AuthService.Models;
 using AuthService.Repositories;
-using PharmacyManagement.Common.Models;
-using PharmacyManagement.Common.Security;
+using AuthService.Security;
+using Common;
+using Microsoft.EntityFrameworkCore;
 
 namespace AuthService.Services;
 
@@ -46,7 +47,17 @@ public class AuthService : IAuthService
             CreatedDate = DateTime.UtcNow
         };
 
-        var createdUser = await _userRepository.AddAsync(user);
+        User createdUser;
+        try
+        {
+            createdUser = await _userRepository.AddAsync(user);
+        }
+        catch (DbUpdateException)
+        {
+            return ApiResponse<AuthResponseDto>.FailureResult(
+                "A user with this email address already exists.",
+                new List<string> { "Email is already registered." });
+        }
 
         var token = JwtTokenGenerator.GenerateToken(
             createdUser.UserId,
@@ -169,7 +180,3 @@ public class AuthService : IAuthService
     }
 }
 
-public class AuthServiceClass : AuthService
-{
-    public AuthServiceClass(IUserRepository userRepository, JwtSettings jwtSettings) : base(userRepository, jwtSettings) { }
-}

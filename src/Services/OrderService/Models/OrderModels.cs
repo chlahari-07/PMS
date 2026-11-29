@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
+using Common;
 
 namespace OrderService.Models;
 
@@ -22,7 +23,13 @@ public class Order
 
     [Required]
     [MaxLength(20)]
-    public string Status { get; set; } = "Pending"; // Cart / Pending / Verified / PickedUp
+    public string OrderStatus { get; set; } = OrderStatuses.Pending; // Cart / Pending / Verified / PickedUp / Cancelled
+
+    [Required]
+    [MaxLength(20)]
+    public string PaymentStatus { get; set; } = PaymentStatuses.Pending; // Pending / Successful / Failed / Cancelled
+
+    public bool StockRestored { get; set; } = false;
 
     // Navigation property for 1:M relationship: Order to OrderItem
     public ICollection<OrderItem> OrderItems { get; set; } = new List<OrderItem>();
@@ -42,6 +49,7 @@ public class OrderItem
     [Required]
     public int DrugId { get; set; } // Logical FK from Drug table in InventoryService (1:M Drug to OrderItem)
 
+    [Required]
     [MaxLength(150)]
     public string DrugName { get; set; } = string.Empty;
 
@@ -51,6 +59,9 @@ public class OrderItem
     [Required]
     [Column(TypeName = "decimal(18,2)")]
     public decimal UnitPrice { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? UnitCost { get; set; }
 
     // Navigation property
     [JsonIgnore]

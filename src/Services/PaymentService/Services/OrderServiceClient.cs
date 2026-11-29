@@ -1,16 +1,39 @@
+using System.Net;
 using System.Net.Http.Json;
+using Common;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using PaymentService.DTOs;
-using PharmacyManagement.Common.Models;
-using PharmacyManagement.Common.Security;
+using PaymentService.Models;
+using PaymentService.Security;
 
 namespace PaymentService.Services;
 
+public record OrderLookupResult(
+    bool IsSuccess,
+    bool IsNotFound,
+    bool IsServiceUnavailable,
+    OrderValidationResultDto? Order,
+    string? ErrorMessage);
+
+public record DoctorOrderIdsResult(
+    bool IsSuccess,
+    bool IsServiceUnavailable,
+    List<int> OrderIds,
+    string? ErrorMessage);
+
+public record OrderVerificationResult(
+    bool IsSuccess,
+    bool IsCancelledOrder,
+    bool IsServiceUnavailable,
+    string? ErrorMessage);
+
 public interface IOrderServiceClient
 {
-    Task<OrderValidationResultDto?> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default);
-    Task<bool> UpdateOrderStatusToVerifiedAsync(int orderId, CancellationToken cancellationToken = default);
+    Task<OrderLookupResult> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default);
+    Task<DoctorOrderIdsResult> GetOrderIdsForDoctorAsync(int doctorId, CancellationToken cancellationToken = default);
+    Task<OrderVerificationResult> ConfirmOrderPaymentAsync(int orderId, CancellationToken cancellationToken = default);
+    Task<OrderVerificationResult> SyncPaymentStatusAsync(int orderId, string paymentStatus, CancellationToken cancellationToken = default);
 }
 
 public class OrderServiceClient : IOrderServiceClient
@@ -34,44 +57,141 @@ public class OrderServiceClient : IOrderServiceClient
         }
     }
 
-    public async Task<OrderValidationResultDto?> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default)
+    public async Task<OrderLookupResult> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default)
     {
         try
         {
             var response = await _httpClient.GetAsync($"/api/orders/{orderId}", cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new OrderLookupResult(false, true, false, null, $"Order {orderId} was not found.");
+            }
+
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("OrderService returned unsuccessful status code {StatusCode} for order {OrderId}.",
-                    response.StatusCode, orderId);
-                return null;
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                _logger.LogWarning("OrderService returned status {StatusCode} for order {OrderId}. Body: {Body}",
+                    response.StatusCode, orderId, body);
+                return new OrderLookupResult(false, false, true, null,
+                    $"OrderService returned HTTP {(int)response.StatusCode} while retrieving order {orderId}.");
             }
 
             var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<OrderValidationResultDto>>(cancellationToken: cancellationToken);
-            return apiResult?.Data;
+            if (apiResult?.Success != true || apiResult.Data == null)
+            {
+                return new OrderLookupResult(false, true, false, null, apiResult?.Message ?? $"Order {orderId} was not found.");
+            }
+
+            return new OrderLookupResult(true, false, false, apiResult.Data, null);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to contact OrderService to validate order {OrderId}.", orderId);
-            return null;
+            return new OrderLookupResult(false, false, true, null, "OrderService is currently unavailable.");
         }
     }
 
-    public async Task<bool> UpdateOrderStatusToVerifiedAsync(int orderId, CancellationToken cancellationToken = default)
+    public async Task<DoctorOrderIdsResult> GetOrderIdsForDoctorAsync(int doctorId, CancellationToken cancellationToken = default)
     {
         try
         {
-            var response = await _httpClient.PutAsync($"/api/orders/{orderId}/verify", null, cancellationToken);
+            var response = await _httpClient.GetAsync("/api/orders", cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("OrderService verify order {OrderId} returned {StatusCode}.", response.StatusCode, orderId);
-                return false;
+                return new DoctorOrderIdsResult(false, true, new List<int>(),
+                    $"OrderService returned HTTP {(int)response.StatusCode} while retrieving doctor orders.");
             }
-            return true;
+
+            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<OrderValidationResultDto>>>(cancellationToken: cancellationToken);
+            if (apiResult?.Success != true || apiResult.Data == null)
+            {
+                return new DoctorOrderIdsResult(false, true, new List<int>(),
+                    apiResult?.Message ?? "OrderService returned an invalid order list.");
+            }
+
+            var orderIds = apiResult.Data
+                .Where(o => o.DoctorID == doctorId)
+                .Select(o => o.OrderId)
+                .Distinct()
+                .ToList();
+
+            return new DoctorOrderIdsResult(true, false, orderIds, null);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to notify OrderService of verified order {OrderId}.", orderId);
-            return false;
+            _logger.LogError(ex, "Failed to contact OrderService to retrieve orders for DoctorId {DoctorId}.", doctorId);
+            return new DoctorOrderIdsResult(false, true, new List<int>(), "OrderService is currently unavailable.");
         }
+    }
+
+    public async Task<OrderVerificationResult> ConfirmOrderPaymentAsync(int orderId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var payload = new { PaymentStatus = PaymentStatuses.Successful };
+            var response = await _httpClient.PutAsJsonAsync($"/api/orders/{orderId}/confirm-payment", payload, cancellationToken);
+            return await ParseSyncResponseAsync(orderId, response, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to notify OrderService of confirmed payment for order {OrderId}.", orderId);
+            return new OrderVerificationResult(false, false, true, "OrderService is currently unavailable during order verification.");
+        }
+    }
+
+    public async Task<OrderVerificationResult> SyncPaymentStatusAsync(
+        int orderId,
+        string paymentStatus,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var payload = new { PaymentStatus = paymentStatus };
+            var response = await _httpClient.PutAsJsonAsync($"/api/orders/{orderId}/payment-status", payload, cancellationToken);
+            return await ParseSyncResponseAsync(orderId, response, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to sync PaymentStatus {PaymentStatus} with OrderService for order {OrderId}.", paymentStatus, orderId);
+            return new OrderVerificationResult(false, false, true, "OrderService is currently unavailable during payment status sync.");
+        }
+    }
+
+    private async Task<OrderVerificationResult> ParseSyncResponseAsync(
+        int orderId,
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return new OrderVerificationResult(true, false, false, null);
+        }
+
+        string? parsedMessage = null;
+        bool wasCancelled = false;
+
+        try
+        {
+            var errResult = await response.Content.ReadFromJsonAsync<ApiResponse<OrderPaymentSyncResultDto>>(cancellationToken: cancellationToken);
+            parsedMessage = errResult?.Message;
+            wasCancelled = errResult?.Data?.WasCancelled == true;
+        }
+        catch
+        {
+            // Ignore JSON parse fallback
+        }
+
+        bool unavailable = (int)response.StatusCode >= 500 ||
+                           response.StatusCode == HttpStatusCode.Unauthorized ||
+                           response.StatusCode == HttpStatusCode.Forbidden;
+
+        _logger.LogWarning("OrderService sync for order {OrderId} returned {StatusCode}. WasCancelled: {WasCancelled}. Message: {Message}",
+            orderId, response.StatusCode, wasCancelled, parsedMessage);
+
+        return new OrderVerificationResult(
+            false,
+            wasCancelled,
+            unavailable,
+            parsedMessage ?? $"OrderService returned HTTP {(int)response.StatusCode}.");
     }
 }

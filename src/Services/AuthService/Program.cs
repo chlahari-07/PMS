@@ -1,9 +1,10 @@
 using AuthService.Data;
+using AuthService.Middleware;
 using AuthService.Repositories;
+using AuthService.Security;
 using AuthService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -70,30 +71,6 @@ builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
 // Register Repositories and Services (MVC internal pattern)
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IAuthService, AuthService.Services.AuthService>();
-// Register HttpClient for OrderService
-var orderServiceUrl =
-    builder.Configuration["ServiceUrls:OrderService"]
-    ?? "http://localhost:5003";
- 
-builder.Services.AddHttpClient("OrderService", client =>
-{
-    client.BaseAddress = new Uri(orderServiceUrl);
-    client.Timeout = TimeSpan.FromSeconds(15);
-});
-
-// Restrictive CORS: configure specific allowed origins from config or default local development ports
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
-    {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyHeader()
-              .AllowAnyMethod();
-    });
-});
 
 var app = builder.Build();
 
@@ -117,6 +94,9 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Configure HTTP request pipeline
+app.UseMiddleware<RequestLoggingMiddleware>();
+app.UseMiddleware<GlobalExceptionMiddleware>();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -124,7 +104,6 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = "swagger";
 });
 
-app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 

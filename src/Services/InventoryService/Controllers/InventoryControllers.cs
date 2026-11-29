@@ -1,9 +1,10 @@
+using Common;
 using InventoryService.DTOs;
+using InventoryService.Models;
+using InventoryService.Security;
 using InventoryService.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using PharmacyManagement.Common.Models;
-using PharmacyManagement.Common.Security;
 
 namespace InventoryService.Controllers;
 
@@ -19,13 +20,13 @@ public class DrugsController : ControllerBase
     }
 
     /// <summary>
-    /// View all drugs (Available to both Admin and Doctor users)
+    /// View all non-expired drugs with stock strictly above minimum stock level (Available to both Admin and Doctor users)
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAllDrugs([FromQuery] bool availableOnly = false)
+    public async Task<IActionResult> GetAllDrugs()
     {
-        var result = await _drugService.GetAllDrugsAsync(availableOnly);
+        var result = await _drugService.GetAllDrugsAsync();
         return Ok(result);
     }
 
@@ -271,31 +272,69 @@ public class SuppliersController : ControllerBase
 public class InventoryController : ControllerBase
 {
     private readonly IInventoryService _inventoryService;
+    private readonly ILogger<InventoryController> _logger;
 
-    public InventoryController(IInventoryService inventoryService)
+    public InventoryController(IInventoryService inventoryService, ILogger<InventoryController> logger)
     {
         _inventoryService = inventoryService;
+        _logger = logger;
     }
 
     /// <summary>
-    /// View all inventory stock records with Drug and Supplier details (Admin only)
+    /// View all inventory stock records with Drug and Supplier details (Admin or trusted internal service)
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<InventoryDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetAllInventory()
     {
-        var result = await _inventoryService.GetAllInventoryAsync();
-        return Ok(result);
+        try
+        {
+            var result = await _inventoryService.GetAllInventoryAsync();
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to retrieve inventory records.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<IEnumerable<InventoryDto>>.FailureResult("An error occurred while retrieving inventory records."));
+        }
     }
 
     /// <summary>
-    /// Add stock to inventory linking Supplier and Drug with purchase price (Admin only)
+    /// View a single inventory record by ID (Admin or trusted internal service)
+    /// </summary>
+    [InternalOrAdminAuthorize]
+    [HttpGet("{id:int}")]
+    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> GetInventoryById(int id)
+    {
+        try
+        {
+            var result = await _inventoryService.GetInventoryByIdAsync(id);
+            if (!result.Success) return NotFound(result);
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to retrieve inventory record {InventoryId}.", id);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<InventoryDto>.FailureResult("An error occurred while retrieving the inventory record."));
+        }
+    }
+
+    /// <summary>
+    /// Add inward stock to inventory linking Supplier and Drug with purchase price (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
-    [HttpPost]
+    [HttpPost("inward")]
     [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> AddInventoryStock([FromBody] CreateInventoryStockDto dto)
     {
         if (!ModelState.IsValid)
@@ -304,8 +343,25 @@ public class InventoryController : ControllerBase
             return BadRequest(ApiResponse<InventoryDto>.FailureResult("Validation failed.", errors));
         }
 
-        var result = await _inventoryService.AddInventoryStockAsync(dto);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        try
+        {
+            var result = await _inventoryService.AddInventoryStockAsync(dto);
+            if (!result.Success)
+            {
+                if (result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+                {
+                    return NotFound(result);
+                }
+                return BadRequest(result);
+            }
+
+            return CreatedAtAction(nameof(GetInventoryById), new { id = result.Data!.InventoryId }, result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to add inward inventory stock.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<InventoryDto>.FailureResult("An error occurred while saving the inventory stock record."));
+        }
     }
 }

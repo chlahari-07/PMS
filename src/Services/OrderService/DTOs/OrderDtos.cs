@@ -2,42 +2,42 @@ using System.ComponentModel.DataAnnotations;
 
 namespace OrderService.DTOs;
 
-public class CreateOrderItemDto
+public class AddToCartDto
 {
     [Required]
+    [Range(1, int.MaxValue, ErrorMessage = "DrugId must be greater than zero.")]
     public int DrugId { get; set; }
 
     [Required]
-    [StringLength(150)]
-    public string DrugName { get; set; } = string.Empty;
-
-    [Required]
-    [Range(1, 1000, ErrorMessage = "Quantity must be at least 1.")]
+    [Range(1, 1000, ErrorMessage = "Quantity must be between 1 and 1000.")]
     public int Quantity { get; set; }
+}
 
+public class UpdateCartItemDto
+{
     [Required]
-    [Range(0.01, 100000.00, ErrorMessage = "Unit price must be positive.")]
+    [Range(1, int.MaxValue, ErrorMessage = "Quantity must be greater than zero.")]
+    public int Quantity { get; set; }
+}
+
+public class CartItemResponseDto
+{
+    public int CartItemId { get; set; }
+    public int CartId { get; set; }
+    public int DrugId { get; set; }
+    public string DrugName { get; set; } = string.Empty;
+    public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public decimal SubTotal => Quantity * UnitPrice;
 }
 
-public class CreateOrderDto
+public class CartResponseDto
 {
-    public int? DoctorId { get; set; } // If authenticated, extracted from JWT token
-
-    [Required]
-    [MinLength(1, ErrorMessage = "At least one order item is required.")]
-    public List<CreateOrderItemDto> Items { get; set; } = new();
-
-    public string Status { get; set; } = "Pending"; // "Cart" or "Pending"
-}
-
-public class AddToCartDto
-{
-    public int? DoctorId { get; set; }
-
-    [Required]
-    [MinLength(1, ErrorMessage = "At least one drug item must be added to cart.")]
-    public List<CreateOrderItemDto> Items { get; set; } = new();
+    public int CartId { get; set; }
+    public int DoctorId { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public decimal TotalAmount { get; set; }
+    public List<CartItemResponseDto> Items { get; set; } = new();
 }
 
 public class OrderItemResponseDto
@@ -48,6 +48,7 @@ public class OrderItemResponseDto
     public string DrugName { get; set; } = string.Empty;
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public decimal? UnitCost { get; set; }
     public decimal SubTotal => Quantity * UnitPrice;
 }
 
@@ -57,15 +58,28 @@ public class OrderResponseDto
     public int DoctorID { get; set; }
     public DateTime OrderDate { get; set; }
     public decimal TotalAmount { get; set; }
-    public string Status { get; set; } = string.Empty;
+    public string OrderStatus { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
     public List<OrderItemResponseDto> OrderItems { get; set; } = new();
 }
 
-public class UpdateOrderStatusDto
+public class InternalPaymentStatusUpdateDto
 {
     [Required]
-    [RegularExpression("^(Cart|Pending|Verified|PickedUp|Cancelled)$", ErrorMessage = "Status must be Cart, Pending, Verified, PickedUp, or Cancelled.")]
-    public string Status { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
+
+    public string? TransactionReference { get; set; }
+
+    public string? Reason { get; set; }
+}
+
+public class OrderPaymentSyncResultDto
+{
+    public int OrderId { get; set; }
+    public string OrderStatus { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
+    public bool WasCancelled { get; set; }
+    public string Message { get; set; } = string.Empty;
 }
 
 public class ValidateOrderResultDto
@@ -73,6 +87,7 @@ public class ValidateOrderResultDto
     public int OrderId { get; set; }
     public bool IsValid { get; set; }
     public string CurrentStatus { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
     public decimal TotalAmount { get; set; }
     public int ItemCount { get; set; }
     public string Message { get; set; } = string.Empty;
@@ -94,6 +109,7 @@ public class DrugValidationDto
     public int DrugId { get; set; }
     public string DrugName { get; set; } = string.Empty;
     public decimal Price { get; set; }
+    public decimal? LatestPurchasePrice { get; set; }
     public int Quantity { get; set; }
     public bool IsAvailable { get; set; }
     public DateTime ExpiryDate { get; set; }

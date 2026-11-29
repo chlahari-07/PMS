@@ -1,4 +1,4 @@
-namespace PharmacyManagement.Common.Models;
+namespace Common;
 
 public static class UserRoles
 {
@@ -16,7 +16,6 @@ public static class OrderStatuses
 
     public static readonly HashSet<string> ValidStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
-        Cart,
         Pending,
         Verified,
         PickedUp,
@@ -27,8 +26,17 @@ public static class OrderStatuses
 public static class PaymentStatuses
 {
     public const string Pending = "Pending";
-    public const string Completed = "Completed";
+    public const string Successful = "Successful";
     public const string Failed = "Failed";
+    public const string Cancelled = "Cancelled";
+
+    public static readonly HashSet<string> ValidStatuses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Pending,
+        Successful,
+        Failed,
+        Cancelled
+    };
 }
 
 public static class ReportTypes

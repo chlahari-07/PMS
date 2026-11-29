@@ -1,11 +1,9 @@
 using System.Security.Claims;
 using AuthService.DTOs;
 using AuthService.Services;
+using Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using PharmacyManagement.Common.Models;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 
 namespace AuthService.Controllers;
 
@@ -66,116 +64,41 @@ public class AuthController : ControllerBase
         return Ok(result);
     }
 
-/// <summary>
-/// Get the logged-in doctor's profile and order history
-/// </summary>
-[Authorize(Roles = UserRoles.Doctor)]
-[HttpGet("profile")]
-[ProducesResponseType(typeof(ApiResponse<DoctorProfileDto>), StatusCodes.Status200OK)]
-[ProducesResponseType(StatusCodes.Status401Unauthorized)]
-[ProducesResponseType(StatusCodes.Status403Forbidden)]
-[ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-public async Task<IActionResult> GetProfile(
-    [FromServices] IHttpClientFactory httpClientFactory)
-{
-    // 1. Extract Doctor ID from JWT
-    var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
- 
-    if (string.IsNullOrEmpty(userIdClaim) ||
-        !int.TryParse(userIdClaim, out int userId))
+    /// <summary>
+    /// Get the logged-in user's profile (Admin or Doctor)
+    /// </summary>
+    [Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Doctor}")]
+    [HttpGet("profile")]
+    [ProducesResponseType(typeof(ApiResponse<UserDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetProfile()
     {
-        return Unauthorized(
-            ApiResponse<DoctorProfileDto>.FailureResult(
-                "Invalid token claims."));
-    }
- 
-    // 2. Get Doctor details from AuthService
-    var userResult = await _authService.GetUserByIdAsync(userId);
- 
-    if (!userResult.Success || userResult.Data == null)
-    {
-        return NotFound(
-            ApiResponse<DoctorProfileDto>.FailureResult(
-                "Doctor profile not found."));
-    }
- 
-    // 3. Create HttpClient for OrderService
-    var client = httpClientFactory.CreateClient("OrderService");
- 
-    // 4. Forward the same JWT token to OrderService
-    var authorizationHeader = Request.Headers.Authorization.ToString();
- 
-    if (string.IsNullOrWhiteSpace(authorizationHeader))
-    {
-        return Unauthorized(
-            ApiResponse<DoctorProfileDto>.FailureResult(
-                "Authorization token is missing."));
-    }
- 
-    client.DefaultRequestHeaders.Authorization =
-        AuthenticationHeaderValue.Parse(authorizationHeader);
- 
-    try
-    {
-        // 5. Fetch orders belonging to the logged-in Doctor
-        var orderResponse = await client.GetAsync(
-            "/api/Orders/my-orders");
- 
-        if (!orderResponse.IsSuccessStatusCode)
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(userIdClaim) ||
+            !int.TryParse(userIdClaim, out int userId))
         {
-            return StatusCode(
-                StatusCodes.Status503ServiceUnavailable,
-                ApiResponse<DoctorProfileDto>.FailureResult(
-                    "Unable to retrieve Doctor order history."));
+            return Unauthorized(
+                ApiResponse<UserDto>.FailureResult(
+                    "Invalid token claims."));
         }
- 
-        var orderResult =
-            await orderResponse.Content.ReadFromJsonAsync<
-                ApiResponse<List<DoctorOrderDto>>>();
- 
-        if (orderResult == null || !orderResult.Success)
+
+        var userResult = await _authService.GetUserByIdAsync(userId);
+
+        if (!userResult.Success || userResult.Data == null)
         {
-            return StatusCode(
-                StatusCodes.Status503ServiceUnavailable,
-                ApiResponse<DoctorProfileDto>.FailureResult(
-                    "Unable to retrieve Doctor order history."));
+            return NotFound(
+                ApiResponse<UserDto>.FailureResult(
+                    "User profile not found."));
         }
- 
-        // 6. Exclude unfinished carts from previous order history
-        var previousOrders = (orderResult.Data ?? new List<DoctorOrderDto>())
-            .Where(o => !string.Equals(
-                o.Status,
-                "Cart",
-                StringComparison.OrdinalIgnoreCase))
-            .ToList();
- 
-        // 7. Combine Doctor details and previous orders
-        var profile = new DoctorProfileDto
-        {
-            User = userResult.Data,
-            Orders = previousOrders
-        };
- 
+
         return Ok(
-            ApiResponse<DoctorProfileDto>.SuccessResult(
-                profile,
-                "Doctor profile and order history retrieved successfully."));
+            ApiResponse<UserDto>.SuccessResult(
+                userResult.Data,
+                "User profile retrieved successfully."));
     }
-    catch (HttpRequestException)
-    {
-        return StatusCode(
-            StatusCodes.Status503ServiceUnavailable,
-            ApiResponse<DoctorProfileDto>.FailureResult(
-                "OrderService is currently unavailable."));
-    }
-    catch (TaskCanceledException)
-    {
-        return StatusCode(
-            StatusCodes.Status503ServiceUnavailable,
-            ApiResponse<DoctorProfileDto>.FailureResult(
-                "OrderService request timed out."));
-    }
-}
     /// <summary>
     /// Validate if a given user is a Doctor (inter-service endpoint)
     /// </summary>

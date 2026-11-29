@@ -1,4 +1,4 @@
-namespace PharmacyManagement.Common.Models;
+namespace Common;
 
 public class ApiResponse<T>
 {

@@ -1,4 +1,4 @@
-namespace PharmacyManagement.Common.Security;
+namespace SaleReportService.Security;
 
 /// <summary>
 /// Configuration settings for JWT Bearer Authentication.

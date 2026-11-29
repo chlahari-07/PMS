@@ -1,8 +1,8 @@
+using Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PaymentService.Models;
-using PharmacyManagement.Common.Models;
 
 namespace PaymentService.Data;
 
@@ -40,15 +40,13 @@ public static class DbInitializer
 
         logger.LogInformation("Seeding initial simulated payments...");
 
-        // Pre-seed sample simulated payments corresponding to initial verified and picked-up orders
         var payment1 = new Payment
         {
             OrderId = 1,
             Amount = 56.98m,
             PaymentDate = DateTime.UtcNow.AddDays(-5),
             PaymentMethod = "CreditCard",
-            PaymentStatus = PaymentStatuses.Completed,
-            TransactionReference = "SIM-TXN-INIT-001"
+            PaymentStatus = PaymentStatuses.Successful
         };
 
         var payment2 = new Payment
@@ -57,8 +55,7 @@ public static class DbInitializer
             Amount = 24.00m,
             PaymentDate = DateTime.UtcNow.AddDays(-2),
             PaymentMethod = "UPI",
-            PaymentStatus = PaymentStatuses.Completed,
-            TransactionReference = "SIM-TXN-INIT-002"
+            PaymentStatus = PaymentStatuses.Successful
         };
 
         context.Payments.AddRange(payment1, payment2);

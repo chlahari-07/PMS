@@ -6,15 +6,20 @@ namespace InventoryService.Repositories;
 
 public interface IDrugRepository
 {
-    Task<IEnumerable<Drug>> GetAllAsync(bool availableOnly = false);
+    Task<IEnumerable<Drug>> GetAllAsync();
     Task<Drug?> GetByIdAsync(int drugId);
+    Task<IEnumerable<Drug>> GetByIdsAsync(IEnumerable<int> drugIds);
     Task<IEnumerable<Drug>> GetLowStockAsync();
     Task<IEnumerable<Drug>> GetExpiredAsync();
     Task<IEnumerable<Drug>> SearchAsync(string? drugName);
     Task<Drug> AddAsync(Drug drug);
     Task UpdateAsync(Drug drug);
+    Task SaveChangesAsync();
+    Task ExecuteInTransactionAsync(Func<Task> action);
     Task<bool> DeleteAsync(int drugId);
     Task<bool> ExistsAsync(int drugId);
+    Task<decimal?> GetLatestPurchasePriceAsync(int drugId);
+    Task<Dictionary<int, decimal>> GetLatestPurchasePricesAsync();
 }
 
 public class DrugRepository : IDrugRepository
@@ -26,19 +31,25 @@ public class DrugRepository : IDrugRepository
         _context = context;
     }
 
-    public async Task<IEnumerable<Drug>> GetAllAsync(bool availableOnly = false)
+    public async Task<IEnumerable<Drug>> GetAllAsync()
     {
-        IQueryable<Drug> query = _context.Drugs.AsNoTracking();
-        if (availableOnly)
-        {
-            query = query.Where(d => d.IsAvailable && d.Quantity > 0 && d.ExpiryDate > DateTime.UtcNow);
-        }
-        return await query.OrderBy(d => d.DrugName).ToListAsync();
+        var today = DateTime.Today;
+        return await _context.Drugs
+            .AsNoTracking()
+            .Where(d => d.ExpiryDate >= today && d.Quantity > d.MinimumStockQuantity)
+            .OrderBy(d => d.DrugName)
+            .ToListAsync();
     }
 
     public async Task<Drug?> GetByIdAsync(int drugId)
     {
         return await _context.Drugs.FirstOrDefaultAsync(d => d.DrugId == drugId);
+    }
+
+    public async Task<IEnumerable<Drug>> GetByIdsAsync(IEnumerable<int> drugIds)
+    {
+        var ids = drugIds.Distinct().ToList();
+        return await _context.Drugs.Where(d => ids.Contains(d.DrugId)).ToListAsync();
     }
 
     public async Task<IEnumerable<Drug>> GetLowStockAsync()
@@ -54,7 +65,7 @@ public class DrugRepository : IDrugRepository
     {
         return await _context.Drugs
             .AsNoTracking()
-            .Where(d => d.ExpiryDate < DateTime.UtcNow)
+            .Where(d => d.ExpiryDate <= DateTime.UtcNow)
             .OrderBy(d => d.ExpiryDate)
             .ToListAsync();
     }
@@ -85,6 +96,28 @@ public class DrugRepository : IDrugRepository
         await _context.SaveChangesAsync();
     }
 
+    public async Task SaveChangesAsync()
+    {
+        await _context.SaveChangesAsync();
+    }
+
+    public async Task ExecuteInTransactionAsync(Func<Task> action)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            await action();
+            return;
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await action();
+            await transaction.CommitAsync();
+        });
+    }
+
     public async Task<bool> DeleteAsync(int drugId)
     {
         var drug = await _context.Drugs.FindAsync(drugId);
@@ -98,6 +131,34 @@ public class DrugRepository : IDrugRepository
     public async Task<bool> ExistsAsync(int drugId)
     {
         return await _context.Drugs.AnyAsync(d => d.DrugId == drugId);
+    }
+
+    public async Task<decimal?> GetLatestPurchasePriceAsync(int drugId)
+    {
+        return await _context.Inventories
+            .AsNoTracking()
+            .Where(i => i.DrugId == drugId)
+            .OrderByDescending(i => i.SupplyDate)
+            .ThenByDescending(i => i.InventoryId)
+            .Select(i => (decimal?)i.PurchasePrice)
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<Dictionary<int, decimal>> GetLatestPurchasePricesAsync()
+    {
+        var allInventories = await _context.Inventories
+            .AsNoTracking()
+            .OrderByDescending(i => i.SupplyDate)
+            .ThenByDescending(i => i.InventoryId)
+            .Select(i => new { i.DrugId, i.PurchasePrice })
+            .ToListAsync();
+
+        var result = new Dictionary<int, decimal>();
+        foreach (var item in allInventories)
+        {
+            result.TryAdd(item.DrugId, item.PurchasePrice);
+        }
+        return result;
     }
 }
 
@@ -164,6 +225,7 @@ public interface IInventoryRepository
     Task<IEnumerable<Inventory>> GetAllWithDetailsAsync();
     Task<Inventory?> GetByIdAsync(int inventoryId);
     Task<Inventory> AddAsync(Inventory inventory);
+    Task<Inventory> AddStockAtomicAsync(Inventory inventory, Drug drug);
 }
 
 public class InventoryRepository : IInventoryRepository
@@ -190,6 +252,7 @@ public class InventoryRepository : IInventoryRepository
         return await _context.Inventories
             .Include(i => i.Supplier)
             .Include(i => i.Drug)
+            .AsNoTracking()
             .FirstOrDefaultAsync(i => i.InventoryId == inventoryId);
     }
 
@@ -198,5 +261,27 @@ public class InventoryRepository : IInventoryRepository
         await _context.Inventories.AddAsync(inventory);
         await _context.SaveChangesAsync();
         return inventory;
+    }
+
+    public async Task<Inventory> AddStockAtomicAsync(Inventory inventory, Drug drug)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            await _context.Inventories.AddAsync(inventory);
+            _context.Drugs.Update(drug);
+            await _context.SaveChangesAsync();
+            return inventory;
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await _context.Inventories.AddAsync(inventory);
+            _context.Drugs.Update(drug);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return inventory;
+        });
     }
 }

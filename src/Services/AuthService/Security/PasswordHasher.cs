@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace PharmacyManagement.Common.Security;
+namespace AuthService.Security;
 
 public static class PasswordHasher
 {

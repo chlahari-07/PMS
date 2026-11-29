@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -5,6 +6,12 @@ var builder = WebApplication.CreateBuilder(args);
 // Add YARP Reverse Proxy configuration
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+
+// Add HttpClient for aggregating downstream Swagger JSON documents on the backend
+builder.Services.AddHttpClient("SwaggerAggregator", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
 
 // Add Swagger / OpenAPI for API Gateway
 builder.Services.AddEndpointsApiExplorer();
@@ -14,43 +21,117 @@ builder.Services.AddSwaggerGen(c =>
     {
         Title = "Pharmacy Management - Unified API Gateway",
         Version = "v1",
-        Description = "Unified Gateway routing for Pharmacy Management Microservices. Select a microservice from the dropdown above to view and test its endpoints."
+        Description = "Unified Gateway routing for Pharmacy Management Microservices."
     });
-});
 
-// Restrictive CORS
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyMethod()
-              .AllowAnyHeader();
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "Bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Enter JWT Bearer token format: Bearer {token}"
+    });
+
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference
+                {
+                    Type = ReferenceType.SecurityScheme,
+                    Id = "Bearer"
+                }
+            },
+            Array.Empty<string>()
+        }
     });
 });
 
 var app = builder.Build();
 
-app.UseCors("ConfiguredCorsPolicy");
-
-//serve JavaScript files from wwwroot
+// Serve JavaScript helper (auto-authorize JWT on login) from wwwroot
 app.UseStaticFiles();
-// Enable Unified Swagger UI displaying all five microservices
+
+// Unified Swagger JSON aggregation endpoint (fetches from 5001-5005 on backend and rewrites servers to port 5000)
+var swaggerServiceTargets = new Dictionary<string, (string DisplayName, string ClusterId, string FallbackBaseUrl)>(StringComparer.OrdinalIgnoreCase)
+{
+    ["auth"] = ("AuthService", "auth-cluster", "http://localhost:5001"),
+    ["inventory"] = ("InventoryService", "inventory-cluster", "http://localhost:5002"),
+    ["orders"] = ("OrderService", "order-cluster", "http://localhost:5003"),
+    ["payments"] = ("PaymentService", "payment-cluster", "http://localhost:5004"),
+    ["salereports"] = ("SaleReportService", "salereport-cluster", "http://localhost:5005")
+};
+
+app.MapGet("/swagger-docs/{service}/v1/swagger.json", async (
+    string service,
+    IHttpClientFactory httpClientFactory,
+    IConfiguration configuration,
+    HttpRequest request,
+    CancellationToken cancellationToken) =>
+{
+    if (!swaggerServiceTargets.TryGetValue(service, out var target))
+    {
+        return Results.NotFound(new { error = $"Unknown microservice '{service}'." });
+    }
+
+    var baseUrl = configuration[$"ReverseProxy:Clusters:{target.ClusterId}:Destinations:destination1:Address"]
+                  ?? target.FallbackBaseUrl;
+    var downstreamUrl = $"{baseUrl.TrimEnd('/')}/swagger/v1/swagger.json";
+
+    try
+    {
+        var client = httpClientFactory.CreateClient("SwaggerAggregator");
+        using var response = await client.GetAsync(downstreamUrl, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return Results.StatusCode((int)response.StatusCode);
+        }
+
+        var rawJson = await response.Content.ReadAsStringAsync(cancellationToken);
+        var rootNode = JsonNode.Parse(rawJson)?.AsObject();
+        if (rootNode == null)
+        {
+            return Results.Content(rawJson, "application/json");
+        }
+
+        // Rewrite OpenAPI servers so Swagger UI Try It Out always targets the gateway origin (http://localhost:5000)
+        var gatewayOrigin = $"{request.Scheme}://{request.Host}";
+        rootNode["servers"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["url"] = gatewayOrigin,
+                ["description"] = "YARP API Gateway (Same-Origin)"
+            }
+        };
+
+        return Results.Content(rootNode.ToJsonString(), "application/json");
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(
+            new { error = $"{target.DisplayName} Swagger document is unavailable at {downstreamUrl}.", detail = ex.Message },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).ExcludeFromDescription();
+
+// Enable Unified Swagger UI at http://localhost:5000/swagger displaying all five microservices
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Gateway (Overview)");
-    c.SwaggerEndpoint("/docs/auth/v1/swagger.json", "1. Auth Service (Users & JWT)");
-    c.SwaggerEndpoint("/docs/inventory/v1/swagger.json", "2. Inventory Service (Drugs & Stock)");
-    c.SwaggerEndpoint("/docs/orders/v1/swagger.json", "3. Order Service (Orders & Cart)");
-    c.SwaggerEndpoint("/docs/payments/v1/swagger.json", "4. Payment Service (SIMULATED Payments)");
-    c.SwaggerEndpoint("/docs/salereports/v1/swagger.json", "5. SaleReport Service (Analytics)");
-    c.RoutePrefix = string.Empty; // Serve Swagger at http://localhost:5000/
+    c.SwaggerEndpoint("/swagger-docs/auth/v1/swagger.json", "AuthService");
+    c.SwaggerEndpoint("/swagger-docs/inventory/v1/swagger.json", "InventoryService");
+    c.SwaggerEndpoint("/swagger-docs/orders/v1/swagger.json", "OrderService");
+    c.SwaggerEndpoint("/swagger-docs/payments/v1/swagger.json", "PaymentService");
+    c.SwaggerEndpoint("/swagger-docs/salereports/v1/swagger.json", "SaleReportService");
+    c.RoutePrefix = "swagger";
     c.InjectJavascript("/swagger-auth.js");
 });
+
+app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 
 // Gateway Health endpoints
 app.MapGet("/health/live", () => Results.Ok(new

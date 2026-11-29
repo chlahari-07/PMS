@@ -1,9 +1,11 @@
 using System.Security.Claims;
+using Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OrderService.DTOs;
+using OrderService.Models;
+using OrderService.Security;
 using OrderService.Services;
-using PharmacyManagement.Common.Models;
 
 namespace OrderService.Controllers;
 
@@ -19,87 +21,154 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Buy drugs / Place order (Doctor user)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Doctor)]
-    [HttpPost]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> PlaceOrder([FromBody] CreateOrderDto dto)
-    {
-        if (!ModelState.IsValid)
-        {
-            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Validation error", errors));
-        }
-
-        int doctorId = ExtractDoctorId(dto.DoctorId);
-        if (doctorId <= 0)
-        {
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
-        }
-
-        var result = await _orderService.CreateOrderAsync(doctorId, dto);
-        if (!result.Success) return BadRequest(result);
-
-        return CreatedAtAction(nameof(GetOrderById), new { id = result.Data!.OrderId }, result);
-    }
-
-    /// <summary>
-    /// Add drugs to cart (Doctor user)
+    /// Add a medicine to the logged-in doctor's cart (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPost("cart")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> AddToCart([FromBody] AddToCartDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Validation error", errors));
+            return BadRequest(ApiResponse<CartResponseDto>.FailureResult("Validation error", errors));
         }
 
-        int doctorId = ExtractDoctorId(dto.DoctorId);
+        int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return BadRequest(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
         }
 
         var result = await _orderService.AddToCartAsync(doctorId, dto);
-        if (!result.Success) return BadRequest(result);
-
-        return Ok(result);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
     /// <summary>
-    /// View active cart for doctor (Doctor user)
+    /// Retrieve the logged-in doctor's cart (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpGet("cart")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetCart()
     {
-        int doctorId = ExtractDoctorId(null);
+        int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<IEnumerable<OrderResponseDto>>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
         }
 
         var result = await _orderService.GetCartAsync(doctorId);
-        return Ok(result);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
     /// <summary>
-    /// View order history placed by the current Doctor (Doctor user)
+    /// Update the quantity of an existing item in the logged-in doctor's cart (Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpPut("cart/{itemId:int}")]
+    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> UpdateCartItem(int itemId, [FromBody] UpdateCartItemDto dto)
+    {
+        if (!ModelState.IsValid)
+        {
+            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
+            return BadRequest(ApiResponse<CartResponseDto>.FailureResult("Validation error", errors));
+        }
+
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+        }
+
+        var result = await _orderService.UpdateCartItemAsync(doctorId, itemId, dto);
+        return StatusCode(result.StatusCode, result.Response);
+    }
+
+    /// <summary>
+    /// Remove a medicine from the logged-in doctor's cart (Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpDelete("cart/{itemId:int}")]
+    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RemoveCartItem(int itemId)
+    {
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
+        }
+
+        var result = await _orderService.RemoveCartItemAsync(doctorId, itemId);
+        return StatusCode(result.StatusCode, result.Response);
+    }
+
+    /// <summary>
+    /// Clear the logged-in doctor's cart (Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpDelete("cart")]
+    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ClearCart()
+    {
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
+        }
+
+        var result = await _orderService.ClearCartAsync(doctorId);
+        return StatusCode(result.StatusCode, result.Response);
+    }
+
+    /// <summary>
+    /// Convert the logged-in doctor's cart into an actual Pending order (Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpPost("checkout")]
+    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Checkout()
+    {
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+        }
+
+        var result = await _orderService.CheckoutAsync(doctorId);
+        if (!result.Response.Success || result.Response.Data == null)
+        {
+            return StatusCode(result.StatusCode, result.Response);
+        }
+
+        return CreatedAtAction(nameof(GetOrderById), new { orderId = result.Response.Data.OrderId }, result.Response);
+    }
+
+    /// <summary>
+    /// Retrieve all orders belonging to the logged-in doctor (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpGet("my-orders")]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetMyOrders()
     {
-        int doctorId = ExtractDoctorId(null);
+        int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
             return Unauthorized(ApiResponse<IEnumerable<OrderResponseDto>>.FailureResult("Unauthorized doctor token."));
@@ -110,38 +179,43 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Track order status and details by Order ID (Doctor can view own order, Admin can view any)
+    /// Retrieve specific order details (Doctor owns order; Admin or internal service can view any)
     /// </summary>
-    [Authorize]
-    [HttpGet("{id:int}")]
+    [InternalOrAuthenticatedAuthorize]
+    [HttpGet("{orderId:int}")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetOrderById(int id)
+    public async Task<IActionResult> GetOrderById(int orderId)
     {
-        var result = await _orderService.GetOrderByIdAsync(id);
+        var result = await _orderService.GetOrderByIdAsync(orderId);
         if (!result.Success || result.Data == null) return NotFound(result);
 
-        // Ownership check: Doctor can only access their own order
-        var userRole = User.FindFirstValue(ClaimTypes.Role);
-        int currentUserId = ExtractDoctorId(null);
-
-        if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
-            result.Data.DoctorID != currentUserId)
+        if (!InternalServiceAuthHelper.HasValidInternalKey(HttpContext))
         {
-            return StatusCode(StatusCodes.Status403Forbidden,
-                ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only view orders placed by yourself."));
+            var userRole = User.FindFirstValue(ClaimTypes.Role);
+            int currentUserId = ExtractDoctorId();
+
+            if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
+                result.Data.DoctorID != currentUserId)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only view orders placed by yourself."));
+            }
         }
 
         return Ok(result);
     }
 
     /// <summary>
-    /// View doctor orders placed by all doctors (Admin only)
+    /// Retrieve all orders for authorized administrators or internal services
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
+    [InternalOrAdminAuthorize]
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetAllOrders()
     {
         var result = await _orderService.GetAllOrdersAsync();
@@ -149,49 +223,59 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Check if order is valid before verification (Admin only)
+    /// Cancel an eligible Pending order (Owning Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpPut("{orderId:int}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> CancelOrder(int orderId)
+    {
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Unauthorized doctor token."));
+        }
+
+        var result = await _orderService.CancelOrderAsync(orderId, doctorId);
+        return StatusCode(result.StatusCode, result.Response);
+    }
+
+    /// <summary>
+    /// Check if order is valid (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("{id:int}/validate")]
+    [HttpGet("{orderId:int}/validate")]
     [ProducesResponseType(typeof(ApiResponse<ValidateOrderResultDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> ValidateOrder(int id)
+    public async Task<IActionResult> ValidateOrder(int orderId)
     {
-        var result = await _orderService.ValidateOrderAsync(id);
+        var result = await _orderService.ValidateOrderAsync(orderId);
         if (!result.Success) return NotFound(result);
         return Ok(result);
     }
 
     /// <summary>
-    /// Verify an order after validating it (Admin only)
+    /// Mark a Verified order as PickedUp (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
-    [HttpPut("{id:int}/verify")]
+    [HttpPut("{orderId:int}/pickup")]
     [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> VerifyOrder(int id)
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> MarkOrderAsPickedUp(int orderId)
     {
-        var result = await _orderService.VerifyOrderAsync(id);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        var result = await _orderService.MarkOrderAsPickedUpAsync(orderId);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
     /// <summary>
-    /// Add order to pickedUp section (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpPut("{id:int}/pickup")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> MarkOrderAsPickedUp(int id)
-    {
-        var result = await _orderService.MarkOrderAsPickedUpAsync(id);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// View all PickedUp orders in the pickedUp section (Admin only)
+    /// View all PickedUp orders (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("picked-up")]
@@ -203,56 +287,38 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Cancel an order (Doctor can cancel own order before pickup, Admin can cancel any)
+    /// Internal backend-only payment confirmation endpoint (PaymentService -> OrderService).
+    /// Hidden from public Swagger UI and blocked for frontend JWT callers.
     /// </summary>
-    [Authorize]
-    [HttpPut("{id:int}/cancel")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> CancelOrder(int id)
+    [InternalOnlyAuthorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    [HttpPut("{orderId:int}/confirm-payment")]
+    public async Task<IActionResult> ConfirmPaymentInternal(int orderId, [FromBody] InternalPaymentStatusUpdateDto? dto)
     {
-        var orderResult = await _orderService.GetOrderByIdAsync(id);
-        if (!orderResult.Success || orderResult.Data == null) return NotFound(orderResult);
-
-        // Ownership check: Doctor can only cancel their own order
-        var userRole = User.FindFirstValue(ClaimTypes.Role);
-        int currentUserId = ExtractDoctorId(null);
-
-        if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
-            orderResult.Data.DoctorID != currentUserId)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden,
-                ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only cancel your own orders."));
-        }
-
-        var result = await _orderService.CancelOrderAsync(id);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        var result = await _orderService.ConfirmPaymentAsync(orderId, dto?.TransactionReference);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
     /// <summary>
-    /// Update order status manually (Admin only)
+    /// Internal backend-only payment status sync endpoint (Failed / Retry Pending / Cancelled).
+    /// Hidden from public Swagger UI and blocked for frontend JWT callers.
     /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpPut("{id:int}/status")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> UpdateOrderStatus(int id, [FromBody] UpdateOrderStatusDto dto)
+    [InternalOnlyAuthorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    [HttpPut("{orderId:int}/payment-status")]
+    public async Task<IActionResult> SyncPaymentStatusInternal(int orderId, [FromBody] InternalPaymentStatusUpdateDto dto)
     {
-        var result = await _orderService.UpdateOrderStatusAsync(id, dto.Status);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        var result = await _orderService.SyncPaymentStatusAsync(orderId, dto);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
-    private int ExtractDoctorId(int? fallbackId)
+    private int ExtractDoctorId()
     {
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!string.IsNullOrEmpty(userIdClaim) && int.TryParse(userIdClaim, out int parsedId))
         {
             return parsedId;
         }
-        return fallbackId ?? 0;
+        return 0;
     }
 }

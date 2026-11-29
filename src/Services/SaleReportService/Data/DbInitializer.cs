@@ -1,7 +1,7 @@
+using Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using PharmacyManagement.Common.Models;
 using SaleReportService.Models;
 
 namespace SaleReportService.Data;

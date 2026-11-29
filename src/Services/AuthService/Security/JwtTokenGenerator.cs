@@ -3,7 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.IdentityModel.Tokens;
 
-namespace PharmacyManagement.Common.Security;
+namespace AuthService.Security;
 
 public static class JwtTokenGenerator
 {

@@ -1,9 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 using OrderService.Data;
+using OrderService.Middleware;
 using OrderService.Repositories;
+using OrderService.Security;
 using OrderService.Services;
-using PharmacyManagement.Common.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,7 +17,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Pharmacy Management - Order Service API",
         Version = "v1",
-        Description = "Microservice for Cart, Orders, Stock Deduction, Verification & Pickup Management"
+        Description = "Microservice for Doctor Cart, Checkout, Order Lifecycle, Stock Deduction & Cancellation"
     });
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -75,18 +76,12 @@ builder.Services.AddHttpClient<IInventoryServiceClient, InventoryServiceClient>(
     client.Timeout = TimeSpan.FromSeconds(10);
 });
 
-// Restrictive CORS
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
-    ?? new[] { "http://localhost:3000", "http://localhost:4200", "http://localhost:5000", "http://localhost:5173" };
-
-builder.Services.AddCors(options =>
+// Register typed HttpClient for PaymentServiceClient for cancellation coordination
+var paymentServiceUrl = builder.Configuration["ServiceUrls:PaymentService"] ?? "http://localhost:5004";
+builder.Services.AddHttpClient<IPaymentServiceClient, PaymentServiceClient>(client =>
 {
-    options.AddPolicy("ConfiguredCorsPolicy", policy =>
-    {
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyHeader()
-              .AllowAnyMethod();
-    });
+    client.BaseAddress = new Uri(paymentServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(10);
 });
 
 var app = builder.Build();
@@ -110,6 +105,9 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+app.UseMiddleware<GlobalExceptionMiddleware>();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -117,7 +115,6 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = "swagger";
 });
 
-app.UseCors("ConfiguredCorsPolicy");
 app.UseAuthentication();
 app.UseAuthorization();
 

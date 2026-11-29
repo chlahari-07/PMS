@@ -1,7 +1,8 @@
+using Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using PharmacyManagement.Common.Models;
 using SaleReportService.DTOs;
+using SaleReportService.Models;
 using SaleReportService.Services;
 
 namespace SaleReportService.Controllers;
@@ -18,119 +19,63 @@ public class SaleReportsController : ControllerBase
     }
 
     /// <summary>
-    /// View all generated sales reports (Admin only)
+    /// Retrieve aggregated sales report with optional date range filtering (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<SaleReportDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAllReports()
-    {
-        var result = await _saleReportService.GetAllReportsAsync();
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// View sales report details by ID (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<SaleReportDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetReportById(int id)
-    {
-        var result = await _saleReportService.GetReportByIdAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// Generate a new sales report: Daily, Weekly, Monthly, or Yearly (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpPost("generate")]
-    [ProducesResponseType(typeof(ApiResponse<SaleReportDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<SalesReportSummaryDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> GenerateReport([FromBody] GenerateSaleReportRequestDto dto)
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> GetSalesReport([FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
     {
-        if (!ModelState.IsValid)
-        {
-            var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<SaleReportDto>.FailureResult("Validation error", errors));
-        }
-
-        var result = await _saleReportService.GenerateReportAsync(dto);
-        if (!result.Success)
-        {
-            return BadRequest(result);
-        }
-        return CreatedAtAction(nameof(GetReportById), new { id = result.Data!.SaleReportId }, result);
+        var result = await _saleReportService.GetSalesReportAsync(fromDate, toDate);
+        return StatusCode(result.StatusCode, result.Response);
     }
 
     /// <summary>
-    /// Download sales report as a CSV file (Admin only)
+    /// Download the latest generated sales report in CSV, PDF, or Excel (.xls) format (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("{id:int}/download")]
+    [HttpGet("download")]
     [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DownloadReport(int id)
+    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DownloadReport([FromQuery] string format = "csv")
     {
-        var export = await _saleReportService.ExportCsvAsync(id);
-        if (export == null)
+        var result = await _saleReportService.DownloadReportAsync(format);
+        if (!result.Response.Success || result.Response.Data == default)
         {
-            return NotFound(ApiResponse<string>.FailureResult($"Sale report ID {id} not found."));
+            return StatusCode(result.StatusCode, ApiResponse<string>.FailureResult(result.Response.Message, result.Response.Errors));
         }
 
-        return File(export.Value.FileBytes, export.Value.ContentType, export.Value.FileName);
+        var export = result.Response.Data;
+        return File(export.FileBytes, export.ContentType, export.FileName);
     }
 
     /// <summary>
-    /// Print sales report - retrieves formatted printable report layout (Admin only)
+    /// Top Selling Drugs Report: View drugs with the highest sales quantity across all historical completed orders (Admin only)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("{id:int}/print")]
-    [ProducesResponseType(typeof(ApiResponse<PrintableReportDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> PrintReport(int id)
-    {
-        var result = await _saleReportService.GetPrintableReportAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// Dashboard Analytics: View overall statistics such as total orders, revenue, and profit (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("analytics/dashboard")]
-    [ProducesResponseType(typeof(ApiResponse<DashboardAnalyticsDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetDashboardAnalytics()
-    {
-        var result = await _saleReportService.GetDashboardAnalyticsAsync();
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// Profit Analysis: View profit generated based on purchase price and selling price (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("analytics/profit")]
-    [ProducesResponseType(typeof(ApiResponse<ProfitAnalysisDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetProfitAnalysis([FromQuery] string? period = null)
-    {
-        var result = await _saleReportService.GetProfitAnalysisAsync(period);
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// Top Selling Drugs Report: View drugs with the highest sales quantity (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("analytics/top-selling")]
+    [HttpGet("top-selling-drugs")]
     [ProducesResponseType(typeof(ApiResponse<IEnumerable<TopSellingDrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetTopSellingDrugs([FromQuery] int top = 5)
     {
         var result = await _saleReportService.GetTopSellingDrugsAsync(top);
-        return Ok(result);
+        return StatusCode(result.StatusCode, result.Response);
+    }
+
+    /// <summary>
+    /// Pending Payments Report: View all pending payment records without date filtering (Admin only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Admin)]
+    [HttpGet("/api/payments/pending")]
+    [ProducesResponseType(typeof(ApiResponse<PendingPaymentsReportDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> GetPendingPayments()
+    {
+        var result = await _saleReportService.GetPendingPaymentsAsync();
+        return StatusCode(result.StatusCode, result.Response);
     }
 }

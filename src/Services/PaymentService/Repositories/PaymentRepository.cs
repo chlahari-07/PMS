@@ -7,8 +7,8 @@ namespace PaymentService.Repositories;
 public interface IPaymentRepository
 {
     Task<IEnumerable<Payment>> GetAllAsync();
-    Task<Payment?> GetByIdAsync(int paymentId);
     Task<Payment?> GetByOrderIdAsync(int orderId);
+    Task<IEnumerable<Payment>> GetByOrderIdsAsync(IEnumerable<int> orderIds);
     Task<Payment> AddAsync(Payment payment);
     Task UpdateAsync(Payment payment);
 }
@@ -30,14 +30,24 @@ public class PaymentRepository : IPaymentRepository
             .ToListAsync();
     }
 
-    public async Task<Payment?> GetByIdAsync(int paymentId)
-    {
-        return await _context.Payments.FirstOrDefaultAsync(p => p.PaymentId == paymentId);
-    }
-
     public async Task<Payment?> GetByOrderIdAsync(int orderId)
     {
         return await _context.Payments.FirstOrDefaultAsync(p => p.OrderId == orderId);
+    }
+
+    public async Task<IEnumerable<Payment>> GetByOrderIdsAsync(IEnumerable<int> orderIds)
+    {
+        var ids = orderIds.Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return Enumerable.Empty<Payment>();
+        }
+
+        return await _context.Payments
+            .AsNoTracking()
+            .Where(p => ids.Contains(p.OrderId))
+            .OrderByDescending(p => p.PaymentDate)
+            .ToListAsync();
     }
 
     public async Task<Payment> AddAsync(Payment payment)

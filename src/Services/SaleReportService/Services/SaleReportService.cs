@@ -1,367 +1,519 @@
-using System.Globalization;
-using System.Net.Http.Json;
-using System.Text;
-using Microsoft.Extensions.Configuration;
+using Common;
 using Microsoft.Extensions.Logging;
-using PharmacyManagement.Common.Models;
-using PharmacyManagement.Common.Security;
 using SaleReportService.DTOs;
 using SaleReportService.Models;
 using SaleReportService.Repositories;
 
 namespace SaleReportService.Services;
 
+public record ReportServiceResult<T>(ApiResponse<T> Response, int StatusCode);
+
 public interface ISaleReportService
 {
-    Task<ApiResponse<SaleReportDto>> GenerateReportAsync(GenerateSaleReportRequestDto dto);
-    Task<ApiResponse<IEnumerable<SaleReportDto>>> GetAllReportsAsync();
-    Task<ApiResponse<SaleReportDto>> GetReportByIdAsync(int reportId);
-    Task<ApiResponse<PrintableReportDto>> GetPrintableReportAsync(int reportId);
-    Task<(byte[] FileBytes, string FileName, string ContentType)?> ExportCsvAsync(int reportId);
-    Task<ApiResponse<DashboardAnalyticsDto>> GetDashboardAnalyticsAsync();
-    Task<ApiResponse<ProfitAnalysisDto>> GetProfitAnalysisAsync(string? period = null);
-    Task<ApiResponse<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5);
+    Task<ReportServiceResult<SalesReportSummaryDto>> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null);
+    Task<ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>> DownloadReportAsync(string format = "csv");
+    Task<ReportServiceResult<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5);
+    Task<ReportServiceResult<PendingPaymentsReportDto>> GetPendingPaymentsAsync();
 }
 
 public class SaleReportServiceClass : ISaleReportService
 {
     private readonly ISaleReportRepository _reportRepository;
-    private readonly HttpClient _orderHttpClient;
+    private readonly IOrderDataClient _orderDataClient;
+    private readonly IInventoryDataClient _inventoryDataClient;
+    private readonly IPaymentDataClient _paymentDataClient;
     private readonly ILogger<SaleReportServiceClass> _logger;
 
     public SaleReportServiceClass(
         ISaleReportRepository reportRepository,
-        HttpClient orderHttpClient,
-        IConfiguration configuration,
+        IOrderDataClient orderDataClient,
+        IInventoryDataClient inventoryDataClient,
+        IPaymentDataClient paymentDataClient,
         ILogger<SaleReportServiceClass> logger)
     {
         _reportRepository = reportRepository;
-        _orderHttpClient = orderHttpClient;
+        _orderDataClient = orderDataClient;
+        _inventoryDataClient = inventoryDataClient;
+        _paymentDataClient = paymentDataClient;
         _logger = logger;
-
-        var internalKey = configuration[InternalServiceConstants.SecretKeyConfig] ?? string.Empty;
-        if (!string.IsNullOrEmpty(internalKey) && !_orderHttpClient.DefaultRequestHeaders.Contains(InternalServiceConstants.HeaderName))
-        {
-            _orderHttpClient.DefaultRequestHeaders.Add(InternalServiceConstants.HeaderName, internalKey);
-        }
     }
 
-    private async Task<List<InterServiceOrderDetailsDto>> FetchActualOrdersFromOrderServiceAsync()
+    public async Task<ReportServiceResult<SalesReportSummaryDto>> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null)
     {
-        try
+        if (!TryNormalizeDateRange(fromDate, toDate, out var effectiveFrom, out var effectiveTo, out var dateError))
         {
-            var response = await _orderHttpClient.GetAsync("/api/orders");
-            if (response.IsSuccessStatusCode)
-            {
-                var ordersResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<InterServiceOrderDetailsDto>>>();
-                if (ordersResult?.Data != null)
-                {
-                    return ordersResult.Data;
-                }
-            }
-            else
-            {
-                _logger.LogWarning("OrderService returned status code {StatusCode} when fetching orders for reports.", response.StatusCode);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to connect to OrderService to retrieve genuine order records for sales reporting.");
+            return new ReportServiceResult<SalesReportSummaryDto>(
+                ApiResponse<SalesReportSummaryDto>.FailureResult(dateError!),
+                400);
         }
 
-        return new List<InterServiceOrderDetailsDto>();
+        var ordersResult = await _orderDataClient.GetAllOrdersAsync();
+        if (!ordersResult.IsSuccess || ordersResult.Data == null)
+        {
+            return new ReportServiceResult<SalesReportSummaryDto>(
+                ApiResponse<SalesReportSummaryDto>.FailureResult(
+                    $"Unable to retrieve sales report: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
+                503);
+        }
+
+        var completedOrders = ordersResult.Data
+            .Where(o => IsPickedUpCompletedSale(o) &&
+                        (!effectiveFrom.HasValue || o.OrderDate >= effectiveFrom.Value) &&
+                        (!effectiveTo.HasValue || o.OrderDate <= effectiveTo.Value))
+            .ToList();
+
+        var inventoryResult = await LoadInventoryCostsIfNeededAsync(completedOrders);
+        if (!inventoryResult.IsSuccess)
+        {
+            return new ReportServiceResult<SalesReportSummaryDto>(
+                ApiResponse<SalesReportSummaryDto>.FailureResult(
+                    $"Unable to retrieve purchase cost data: {inventoryResult.ErrorMessage}"),
+                503);
+        }
+
+        var inventoryRecords = inventoryResult.Data ?? new List<InterServiceInventoryDto>();
+        var breakdown = BuildDrugWiseSales(completedOrders, inventoryRecords);
+
+        decimal totalRevenue = Math.Round(breakdown.TotalRevenue, 2);
+        decimal totalPurchaseCost = Math.Round(breakdown.TotalPurchaseCost, 2);
+        decimal totalProfit = Math.Round(totalRevenue - totalPurchaseCost, 2);
+        decimal profitMargin = totalRevenue > 0 ? Math.Round((totalProfit / totalRevenue) * 100, 2) : 0m;
+
+        DateTime? reportFromDate = fromDate ?? (completedOrders.Count > 0 ? completedOrders.Min(o => o.OrderDate).Date : null);
+        DateTime? reportToDate = toDate ?? (completedOrders.Count > 0 ? completedOrders.Max(o => o.OrderDate).Date : null);
+
+        var persistedFromDate = reportFromDate ?? DateTime.UtcNow.Date;
+        var persistedToDate = reportToDate ?? persistedFromDate;
+        await _reportRepository.AddAsync(new SaleReport
+        {
+            ReportType = DetermineReportType(persistedFromDate, persistedToDate),
+            FromDate = persistedFromDate,
+            ToDate = persistedToDate,
+            TotalOrders = completedOrders.Count,
+            TotalRevenue = totalRevenue,
+            Profit = totalProfit,
+            GeneratedDate = DateTime.UtcNow
+        });
+
+        var summary = new SalesReportSummaryDto
+        {
+            FromDate = reportFromDate,
+            ToDate = reportToDate,
+            TotalOrders = completedOrders.Count,
+            TotalItemsSold = breakdown.TotalItemsSold,
+            TotalRevenue = totalRevenue,
+            TotalPurchaseCost = totalPurchaseCost,
+            TotalProfit = totalProfit,
+            ProfitMargin = profitMargin,
+            DrugWiseSales = breakdown.DrugWiseSales,
+            Warnings = breakdown.Warnings
+        };
+
+        var msg = breakdown.Warnings.Count > 0
+            ? $"Sales report retrieved with warnings: {string.Join(" ", breakdown.Warnings)}"
+            : "Sales report retrieved successfully.";
+
+        return new ReportServiceResult<SalesReportSummaryDto>(
+            ApiResponse<SalesReportSummaryDto>.SuccessResult(summary, msg),
+            200);
     }
 
-    public async Task<ApiResponse<SaleReportDto>> GenerateReportAsync(GenerateSaleReportRequestDto dto)
+    public async Task<ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>> DownloadReportAsync(string format = "csv")
     {
-        if (dto.FromDate.HasValue && dto.ToDate.HasValue && dto.FromDate.Value > dto.ToDate.Value)
+        if (string.IsNullOrWhiteSpace(format))
         {
-            return ApiResponse<SaleReportDto>.FailureResult("Sales report start date must be earlier than or equal to the end date.");
+            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
+                    "Download format is required. Supported formats: csv, pdf, xls."),
+                400);
         }
 
-        DateTime fromDate;
-        DateTime toDate = dto.ToDate ?? DateTime.UtcNow;
-
-        switch (dto.ReportType.ToLowerInvariant())
+        var normalizedFormat = format.Trim().ToLowerInvariant();
+        if (normalizedFormat != "csv" && normalizedFormat != "pdf" && normalizedFormat != "xls")
         {
-            case "daily":
-                fromDate = dto.FromDate ?? DateTime.UtcNow.Date;
-                break;
-            case "weekly":
-                fromDate = dto.FromDate ?? DateTime.UtcNow.AddDays(-7).Date;
-                break;
-            case "monthly":
-                fromDate = dto.FromDate ?? new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                break;
-            case "yearly":
-                fromDate = dto.FromDate ?? new DateTime(DateTime.UtcNow.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-                break;
-            default:
-                fromDate = dto.FromDate ?? DateTime.UtcNow.Date;
-                break;
+            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
+                    $"Unsupported format '{format}'. Supported formats: csv, pdf, xls."),
+                400);
         }
 
-        int totalOrders = 0;
-        decimal totalRevenue = 0;
-        decimal profit = 0;
-
-        // Check if manual simulation values were explicitly provided (e.g. for isolated testing)
-        if (dto.SimulatedTotalOrders.HasValue && dto.SimulatedTotalRevenue.HasValue)
+        var report = await _reportRepository.GetLatestAsync();
+        if (report == null)
         {
-            totalOrders = dto.SimulatedTotalOrders.Value;
-            totalRevenue = dto.SimulatedTotalRevenue.Value;
-            profit = dto.SimulatedProfit ?? 0;
+            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
+                    "No generated sales report was found. Please generate a sales report first."),
+                404);
+        }
+
+        decimal totalPurchaseCost = Math.Round(report.TotalRevenue - report.Profit, 2);
+        decimal profitMargin = report.TotalRevenue > 0 ? Math.Round((report.Profit / report.TotalRevenue) * 100, 2) : 0m;
+
+        DateTime effectiveTo = report.ToDate.TimeOfDay == TimeSpan.Zero
+            ? report.ToDate.Date.AddDays(1).AddTicks(-1)
+            : report.ToDate;
+
+        var drugWiseSales = new List<DrugSalesDetailDto>();
+        int totalItemsSold = 0;
+        string? breakdownNote = null;
+
+        var ordersResult = await _orderDataClient.GetAllOrdersAsync();
+        if (ordersResult.IsSuccess && ordersResult.Data != null)
+        {
+            var matchingOrders = ordersResult.Data
+                .Where(o => IsPickedUpCompletedSale(o) &&
+                            o.OrderDate >= report.FromDate &&
+                            o.OrderDate <= effectiveTo)
+                .ToList();
+
+            if (matchingOrders.Count > 0)
+            {
+                var inventoryResult = await LoadInventoryCostsIfNeededAsync(matchingOrders);
+                var inventoryRecords = inventoryResult.IsSuccess && inventoryResult.Data != null
+                    ? inventoryResult.Data
+                    : new List<InterServiceInventoryDto>();
+
+                var breakdown = BuildDrugWiseSales(matchingOrders, inventoryRecords);
+                drugWiseSales = breakdown.DrugWiseSales;
+                totalItemsSold = breakdown.TotalItemsSold;
+            }
         }
         else
         {
-            // Fetch genuine orders from OrderService
-            var allOrders = await FetchActualOrdersFromOrderServiceAsync();
-
-            // Filter orders that occurred within date range and are successfully verified or picked up (excluding cancelled/cart)
-            var completedOrders = allOrders
-                .Where(o => o.OrderDate >= fromDate && o.OrderDate <= toDate &&
-                           (string.Equals(o.Status, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(o.Status, OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            totalOrders = completedOrders.Count;
-            totalRevenue = completedOrders.Sum(o => o.TotalAmount);
-
-            // Calculate profit where purchase prices are available (otherwise report 0 without fake fallbacks)
-            profit = completedOrders.Sum(o => o.OrderItems.Sum(i => i.Quantity * (i.UnitPrice * 0.30m))); // Approximate wholesale margin baseline
+            breakdownNote = "Item-level drug breakdown unavailable because OrderService could not be reached.";
         }
 
-        var report = new SaleReport
+        if (normalizedFormat == "csv")
         {
-            ReportType = dto.ReportType,
-            FromDate = fromDate,
-            ToDate = toDate,
-            TotalOrders = totalOrders,
-            TotalRevenue = totalRevenue,
-            Profit = Math.Round(profit, 2),
-            GeneratedDate = DateTime.UtcNow
-        };
-
-        var created = await _reportRepository.AddAsync(report);
-        return ApiResponse<SaleReportDto>.SuccessResult(MapToDto(created), $"{dto.ReportType} sales report generated successfully from actual records.");
-    }
-
-    public async Task<ApiResponse<IEnumerable<SaleReportDto>>> GetAllReportsAsync()
-    {
-        var reports = await _reportRepository.GetAllAsync();
-        var dtos = reports.Select(MapToDto);
-        return ApiResponse<IEnumerable<SaleReportDto>>.SuccessResult(dtos, "Sales reports retrieved successfully.");
-    }
-
-    public async Task<ApiResponse<SaleReportDto>> GetReportByIdAsync(int reportId)
-    {
-        var report = await _reportRepository.GetByIdAsync(reportId);
-        if (report == null)
-        {
-            return ApiResponse<SaleReportDto>.FailureResult($"Sales report with ID {reportId} not found.");
-        }
-        return ApiResponse<SaleReportDto>.SuccessResult(MapToDto(report));
-    }
-
-    public async Task<ApiResponse<PrintableReportDto>> GetPrintableReportAsync(int reportId)
-    {
-        var report = await _reportRepository.GetByIdAsync(reportId);
-        if (report == null)
-        {
-            return ApiResponse<PrintableReportDto>.FailureResult($"Sales report with ID {reportId} not found.");
+            var csvBytes = ReportExportGenerator.GenerateCsv(
+                report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
+            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
+                    (csvBytes, $"SalesReport_{report.SaleReportId}.csv", "text/csv"),
+                    "CSV sales report generated successfully."),
+                200);
         }
 
-        decimal margin = report.TotalRevenue > 0 ? Math.Round((report.Profit / report.TotalRevenue) * 100, 2) : 0;
-
-        var sb = new StringBuilder();
-        sb.AppendLine("==================================================================");
-        sb.AppendLine("               PHARMACY MANAGEMENT SYSTEM - SALES REPORT          ");
-        sb.AppendLine("==================================================================");
-        sb.AppendLine($"Report ID:         #{report.SaleReportId}");
-        sb.AppendLine($"Report Type:       {report.ReportType}");
-        sb.AppendLine($"Reporting Period:  {report.FromDate:yyyy-MM-dd} to {report.ToDate:yyyy-MM-dd}");
-        sb.AppendLine($"Generated Date:    {report.GeneratedDate:yyyy-MM-dd HH:mm:ss} UTC");
-        sb.AppendLine("------------------------------------------------------------------");
-        sb.AppendLine($"Total Orders:      {report.TotalOrders}");
-        sb.AppendLine($"Total Revenue:     ${report.TotalRevenue:N2}");
-        sb.AppendLine($"Net Profit:        ${report.Profit:N2}");
-        sb.AppendLine($"Profit Margin:     {margin:F2}%");
-        sb.AppendLine("==================================================================");
-        sb.AppendLine("STATUS: OFFICIAL FINANCIAL SUMMARY - READY FOR PRINT / ARCHIVE");
-        sb.AppendLine("==================================================================");
-
-        var printableDto = new PrintableReportDto
+        if (normalizedFormat == "pdf")
         {
-            SaleReportId = report.SaleReportId,
-            Title = $"Pharmacy Management - {report.ReportType} Sales Report",
-            ReportType = report.ReportType,
-            DateRange = $"{report.FromDate:yyyy-MM-dd} to {report.ToDate:yyyy-MM-dd}",
-            GeneratedAt = report.GeneratedDate.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-            TotalOrders = report.TotalOrders,
-            TotalRevenueFormatted = $"${report.TotalRevenue:N2}",
-            ProfitFormatted = $"${report.Profit:N2}",
-            ProfitMarginFormatted = $"{margin:F2}%",
-            FormattedPrintView = sb.ToString()
-        };
-
-        return ApiResponse<PrintableReportDto>.SuccessResult(printableDto);
-    }
-
-    public async Task<(byte[] FileBytes, string FileName, string ContentType)?> ExportCsvAsync(int reportId)
-    {
-        var report = await _reportRepository.GetByIdAsync(reportId);
-        if (report == null) return null;
-
-        var csv = new StringBuilder();
-        csv.AppendLine("SaleReportId,ReportType,FromDate,ToDate,TotalOrders,TotalRevenue,Profit,ProfitMarginPercent,GeneratedDate");
-        decimal margin = report.TotalRevenue > 0 ? Math.Round((report.Profit / report.TotalRevenue) * 100, 2) : 0;
-        csv.AppendLine(string.Format(CultureInfo.InvariantCulture,
-            "{0},{1},{2:yyyy-MM-dd},{3:yyyy-MM-dd},{4},{5:F2},{6:F2},{7:F2}%,{8:yyyy-MM-dd HH:mm:ss}",
-            report.SaleReportId,
-            report.ReportType,
-            report.FromDate,
-            report.ToDate,
-            report.TotalOrders,
-            report.TotalRevenue,
-            report.Profit,
-            margin,
-            report.GeneratedDate));
-
-        var bytes = Encoding.UTF8.GetBytes(csv.ToString());
-        var fileName = $"SaleReport_{report.ReportType}_{report.SaleReportId}_{report.GeneratedDate:yyyyMMdd}.csv";
-        return (bytes, fileName, "text/csv");
-    }
-
-    public async Task<ApiResponse<DashboardAnalyticsDto>> GetDashboardAnalyticsAsync()
-    {
-        var allReports = await _reportRepository.GetAllAsync();
-        var reportsList = allReports.ToList();
-
-        int totalOrders = reportsList.Sum(r => r.TotalOrders);
-        decimal totalRevenue = reportsList.Sum(r => r.TotalRevenue);
-        decimal totalProfit = reportsList.Sum(r => r.Profit);
-
-        // Retrieve actual orders count from OrderService if available
-        var orders = await FetchActualOrdersFromOrderServiceAsync();
-        int verifiedCount = orders.Count(o => string.Equals(o.Status, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase));
-        int pickedUpCount = orders.Count(o => string.Equals(o.Status, OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase));
-
-        if (totalOrders == 0 && orders.Any())
-        {
-            totalOrders = verifiedCount + pickedUpCount;
-            totalRevenue = orders.Where(o => o.Status == OrderStatuses.Verified || o.Status == OrderStatuses.PickedUp).Sum(o => o.TotalAmount);
-            totalProfit = Math.Round(totalRevenue * 0.30m, 2);
+            var pdfBytes = ReportExportGenerator.GeneratePdf(
+                report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
+            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
+                    (pdfBytes, $"SalesReport_{report.SaleReportId}.pdf", "application/pdf"),
+                    "PDF sales report generated successfully."),
+                200);
         }
 
-        var analytics = new DashboardAnalyticsDto
-        {
-            TotalOrders = totalOrders,
-            TotalRevenue = totalRevenue,
-            TotalProfit = totalProfit,
-            VerifiedOrdersCount = verifiedCount,
-            PickedUpOrdersCount = pickedUpCount,
-            GeneratedAt = DateTime.UtcNow
-        };
-
-        return ApiResponse<DashboardAnalyticsDto>.SuccessResult(analytics, "Dashboard analytics retrieved successfully from genuine records.");
+        var xlsBytes = ReportExportGenerator.GenerateExcel(
+            report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
+        return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
+            ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
+                (xlsBytes, $"SalesReport_{report.SaleReportId}.xls", "application/vnd.ms-excel"),
+                "Excel sales report generated successfully."),
+            200);
     }
 
-    public async Task<ApiResponse<ProfitAnalysisDto>> GetProfitAnalysisAsync(string? period = null)
+    public async Task<ReportServiceResult<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5)
     {
-        var orders = await FetchActualOrdersFromOrderServiceAsync();
-        var completedOrders = orders
-            .Where(o => o.Status == OrderStatuses.Verified || o.Status == OrderStatuses.PickedUp)
+        if (top <= 0)
+        {
+            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
+                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult("The 'top' parameter must be greater than zero."),
+                400);
+        }
+
+        var ordersResult = await _orderDataClient.GetAllOrdersAsync();
+        if (!ordersResult.IsSuccess || ordersResult.Data == null)
+        {
+            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
+                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult(
+                    $"Unable to retrieve top selling drugs: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
+                503);
+        }
+
+        var completedOrders = ordersResult.Data
+            .Where(IsPickedUpCompletedSale)
             .ToList();
 
-        var drugBreakdown = new List<ProfitItemDto>();
-
-        // Aggregate actual line items from completed orders
-        var groupedItems = completedOrders
-            .SelectMany(o => o.OrderItems)
-            .GroupBy(oi => new { oi.DrugId, oi.DrugName })
-            .ToList();
-
-        foreach (var group in groupedItems)
+        var inventoryResult = await LoadInventoryCostsIfNeededAsync(completedOrders);
+        if (!inventoryResult.IsSuccess)
         {
-            int totalQuantity = group.Sum(i => i.Quantity);
-            decimal averageSellingPrice = group.Average(i => i.UnitPrice);
-            // Default wholesale purchase price baseline (approx 65% of selling price)
-            decimal estimatedPurchasePrice = Math.Round(averageSellingPrice * 0.65m, 2);
-
-            drugBreakdown.Add(new ProfitItemDto
-            {
-                DrugId = group.Key.DrugId,
-                DrugName = group.Key.DrugName,
-                SellingPrice = Math.Round(averageSellingPrice, 2),
-                PurchasePrice = estimatedPurchasePrice,
-                QuantitySold = totalQuantity
-            });
+            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
+                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult(
+                    $"Unable to retrieve purchase cost data: {inventoryResult.ErrorMessage}"),
+                503);
         }
 
-        decimal totalRevenue = drugBreakdown.Sum(d => d.TotalRevenue);
-        decimal totalCost = drugBreakdown.Sum(d => d.TotalCost);
-        decimal netProfit = totalRevenue - totalCost;
+        var inventoryRecords = inventoryResult.Data ?? new List<InterServiceInventoryDto>();
+        var breakdown = BuildDrugWiseSales(completedOrders, inventoryRecords);
 
-        var result = new ProfitAnalysisDto
-        {
-            TotalRevenue = totalRevenue,
-            TotalCostOfGoods = totalCost,
-            NetProfit = netProfit,
-            Period = period ?? "Current Fiscal Period",
-            DrugBreakdown = drugBreakdown
-        };
-
-        return ApiResponse<ProfitAnalysisDto>.SuccessResult(result, "Profit analysis calculated from actual completed order records.");
-    }
-
-    public async Task<ApiResponse<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5)
-    {
-        var orders = await FetchActualOrdersFromOrderServiceAsync();
-        var completedOrders = orders
-            .Where(o => o.Status == OrderStatuses.Verified || o.Status == OrderStatuses.PickedUp)
-            .ToList();
-
-        var groupedItems = completedOrders
-            .SelectMany(o => o.OrderItems)
-            .GroupBy(oi => new { oi.DrugId, oi.DrugName })
-            .Select(g => new
-            {
-                DrugId = g.Key.DrugId,
-                DrugName = g.Key.DrugName,
-                UnitsSold = g.Sum(i => i.Quantity),
-                TotalRevenue = g.Sum(i => i.Quantity * i.UnitPrice)
-            })
-            .OrderByDescending(d => d.UnitsSold)
+        var ranked = breakdown.DrugWiseSales
+            .OrderByDescending(d => d.QuantitySold)
+            .ThenByDescending(d => d.TotalRevenue)
             .Take(top)
-            .ToList();
-
-        var result = new List<TopSellingDrugDto>();
-        int rank = 1;
-        foreach (var item in groupedItems)
-        {
-            result.Add(new TopSellingDrugDto
+            .Select((item, idx) => new TopSellingDrugDto
             {
-                Rank = rank++,
+                Rank = idx + 1,
                 DrugId = item.DrugId,
                 DrugName = item.DrugName,
-                UnitsSold = item.UnitsSold,
+                QuantitySold = item.QuantitySold,
                 TotalRevenue = item.TotalRevenue,
-                TotalProfit = Math.Round(item.TotalRevenue * 0.35m, 2)
-            });
-        }
+                TotalProfit = item.TotalProfit,
+                HasMissingCostData = item.HasMissingCostData
+            })
+            .ToList();
 
-        return ApiResponse<IEnumerable<TopSellingDrugDto>>.SuccessResult(result, "Top selling drugs aggregated from actual completed orders.");
+        return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
+            ApiResponse<IEnumerable<TopSellingDrugDto>>.SuccessResult(ranked, "Top selling drugs aggregated from actual completed orders and purchase costs."),
+            200);
     }
 
-    private static SaleReportDto MapToDto(SaleReport report) => new()
+    public async Task<ReportServiceResult<PendingPaymentsReportDto>> GetPendingPaymentsAsync()
     {
-        SaleReportId = report.SaleReportId,
-        ReportType = report.ReportType,
-        FromDate = report.FromDate,
-        ToDate = report.ToDate,
-        TotalOrders = report.TotalOrders,
-        TotalRevenue = report.TotalRevenue,
-        GeneratedDate = report.GeneratedDate,
-        Profit = report.Profit
-    };
+        var ordersResult = await _orderDataClient.GetAllOrdersAsync();
+        if (!ordersResult.IsSuccess || ordersResult.Data == null)
+        {
+            return new ReportServiceResult<PendingPaymentsReportDto>(
+                ApiResponse<PendingPaymentsReportDto>.FailureResult(
+                    $"Unable to retrieve pending payments: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
+                503);
+        }
+
+        var paymentsResult = await _paymentDataClient.GetAllPaymentsAsync();
+        if (!paymentsResult.IsSuccess || paymentsResult.Data == null)
+        {
+            return new ReportServiceResult<PendingPaymentsReportDto>(
+                ApiResponse<PendingPaymentsReportDto>.FailureResult(
+                    $"Unable to retrieve pending payments: {paymentsResult.ErrorMessage ?? "PaymentService is unavailable."}"),
+                503);
+        }
+
+        var paymentsByOrderId = paymentsResult.Data
+            .GroupBy(p => p.OrderId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderByDescending(x => x.PaymentDate).ThenByDescending(x => x.PaymentId).First());
+
+        var allOrders = ordersResult.Data
+            .OrderByDescending(o => o.OrderDate)
+            .ThenByDescending(o => o.OrderId)
+            .ToList();
+
+        var pendingPayments = new List<PendingPaymentItemDto>();
+
+        foreach (var order in allOrders)
+        {
+            bool isOrderCancelled = string.Equals(order.OrderStatus, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
+            if (isOrderCancelled)
+            {
+                continue;
+            }
+
+            if (paymentsByOrderId.TryGetValue(order.OrderId, out var payment))
+            {
+                if (string.Equals(payment.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase))
+                {
+                    pendingPayments.Add(new PendingPaymentItemDto
+                    {
+                        OrderId = order.OrderId,
+                        DoctorId = order.DoctorID,
+                        OrderDate = order.OrderDate,
+                        OrderAmount = order.TotalAmount,
+                        PaymentStatus = PaymentStatuses.Pending,
+                        PaymentMethod = payment.PaymentMethod
+                    });
+                }
+            }
+            else if (string.Equals(order.OrderStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(order.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase))
+            {
+                pendingPayments.Add(new PendingPaymentItemDto
+                {
+                    OrderId = order.OrderId,
+                    DoctorId = order.DoctorID,
+                    OrderDate = order.OrderDate,
+                    OrderAmount = order.TotalAmount,
+                    PaymentStatus = PaymentStatuses.Pending,
+                    PaymentMethod = "Not Initiated"
+                });
+            }
+        }
+
+        var report = new PendingPaymentsReportDto
+        {
+            FromDate = null,
+            ToDate = null,
+            TotalPendingPayments = pendingPayments.Count,
+            TotalPendingAmount = Math.Round(pendingPayments.Sum(p => p.OrderAmount), 2),
+            PendingPayments = pendingPayments,
+            TotalFailedPayments = 0,
+            TotalFailedAmount = 0m,
+            FailedPayments = new List<PendingPaymentItemDto>()
+        };
+
+        return new ReportServiceResult<PendingPaymentsReportDto>(
+            ApiResponse<PendingPaymentsReportDto>.SuccessResult(report, "Pending payments retrieved successfully."),
+            200);
+    }
+
+    private static bool TryNormalizeDateRange(
+        DateTime? fromDate,
+        DateTime? toDate,
+        out DateTime? effectiveFrom,
+        out DateTime? effectiveTo,
+        out string? error)
+    {
+        if (fromDate.HasValue && toDate.HasValue && fromDate.Value > toDate.Value)
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "Sales report start date must be earlier than or equal to the end date.";
+            return false;
+        }
+
+        effectiveFrom = fromDate;
+        effectiveTo = toDate.HasValue
+            ? (toDate.Value.TimeOfDay == TimeSpan.Zero
+                ? toDate.Value.Date.AddDays(1).AddTicks(-1)
+                : toDate.Value)
+            : null;
+        error = null;
+        return true;
+    }
+
+    private static bool IsPickedUpCompletedSale(InterServiceOrderDetailsDto order) =>
+        string.Equals(order.OrderStatus, OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(order.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(order.PaymentStatus, PaymentStatuses.Failed, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(order.PaymentStatus, PaymentStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
+
+    private static (List<DrugSalesDetailDto> DrugWiseSales, int TotalItemsSold, decimal TotalRevenue, decimal TotalPurchaseCost, List<string> Warnings) BuildDrugWiseSales(
+        List<InterServiceOrderDetailsDto> orders,
+        List<InterServiceInventoryDto> inventoryRecords)
+    {
+        var missingDrugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var lineItems = orders
+            .SelectMany(o => o.OrderItems.Select(oi =>
+            {
+                var unitCost = ResolveActualUnitCost(oi, o.OrderDate, inventoryRecords);
+                if (!unitCost.HasValue)
+                {
+                    missingDrugs.Add($"{oi.DrugName} (ID {oi.DrugId})");
+                }
+
+                return new
+                {
+                    oi.DrugId,
+                    oi.DrugName,
+                    oi.Quantity,
+                    Revenue = oi.Quantity * oi.UnitPrice,
+                    Cost = unitCost.HasValue ? oi.Quantity * unitCost.Value : 0m,
+                    MissingCost = !unitCost.HasValue
+                };
+            }))
+            .ToList();
+
+        var drugWiseSales = lineItems
+            .GroupBy(x => new { x.DrugId, x.DrugName })
+            .Select(g =>
+            {
+                int qty = g.Sum(x => x.Quantity);
+                decimal rev = g.Sum(x => x.Revenue);
+                decimal cost = g.Sum(x => x.Cost);
+                decimal profit = rev - cost;
+
+                return new DrugSalesDetailDto
+                {
+                    DrugId = g.Key.DrugId,
+                    DrugName = g.Key.DrugName,
+                    QuantitySold = qty,
+                    SellingPrice = qty > 0 ? Math.Round(rev / qty, 2) : 0m,
+                    PurchaseCostPerUnit = qty > 0 ? Math.Round(cost / qty, 2) : 0m,
+                    TotalRevenue = Math.Round(rev, 2),
+                    TotalPurchaseCost = Math.Round(cost, 2),
+                    TotalProfit = Math.Round(profit, 2),
+                    HasMissingCostData = g.Any(x => x.MissingCost)
+                };
+            })
+            .OrderByDescending(d => d.QuantitySold)
+            .ThenBy(d => d.DrugId)
+            .ToList();
+
+        var warnings = new List<string>();
+        if (missingDrugs.Count > 0)
+        {
+            warnings.Add($"Actual purchase cost data is missing for: {string.Join(", ", missingDrugs)}. Cost was treated as $0.00 for those items.");
+        }
+
+        int totalItemsSold = lineItems.Sum(x => x.Quantity);
+        decimal totalRevenue = lineItems.Sum(x => x.Revenue);
+        decimal totalPurchaseCost = lineItems.Sum(x => x.Cost);
+
+        return (drugWiseSales, totalItemsSold, totalRevenue, totalPurchaseCost, warnings);
+    }
+
+    private static string DetermineReportType(DateTime from, DateTime to)
+    {
+        var totalDays = (to.Date - from.Date).TotalDays + 1;
+        if (totalDays <= 1) return ReportTypes.Daily;
+        if (totalDays <= 7) return ReportTypes.Weekly;
+        if (totalDays <= 31) return ReportTypes.Monthly;
+        return ReportTypes.Yearly;
+    }
+
+    private async Task<ExternalDataResult<List<InterServiceInventoryDto>>> LoadInventoryCostsIfNeededAsync(
+        List<InterServiceOrderDetailsDto> completedOrders)
+    {
+        bool needsInventoryLookup = completedOrders
+            .SelectMany(o => o.OrderItems)
+            .Any(oi => !oi.UnitCost.HasValue || oi.UnitCost.Value <= 0);
+
+        if (!needsInventoryLookup)
+        {
+            return new ExternalDataResult<List<InterServiceInventoryDto>>(true, new List<InterServiceInventoryDto>(), null);
+        }
+
+        return await _inventoryDataClient.GetAllInventoryAsync();
+    }
+
+    private static decimal? ResolveActualUnitCost(
+        InterServiceOrderItemDto item,
+        DateTime orderDate,
+        List<InterServiceInventoryDto> inventoryRecords)
+    {
+        if (item.UnitCost.HasValue && item.UnitCost.Value > 0)
+        {
+            return item.UnitCost.Value;
+        }
+
+        var matchingBatches = inventoryRecords
+            .Where(i => i.DrugId == item.DrugId && i.PurchasePrice > 0)
+            .ToList();
+
+        if (matchingBatches.Count == 0)
+        {
+            return null;
+        }
+
+        // Prefer the latest inward purchase batch recorded on or before the order date
+        var batchBeforeOrder = matchingBatches
+            .Where(i => i.SupplyDate <= orderDate)
+            .OrderByDescending(i => i.SupplyDate)
+            .ThenByDescending(i => i.InventoryId)
+            .FirstOrDefault();
+
+        if (batchBeforeOrder != null)
+        {
+            return batchBeforeOrder.PurchasePrice;
+        }
+
+        // Fallback to earliest available supply batch if order predates recorded inward supply
+        return matchingBatches
+            .OrderBy(i => i.SupplyDate)
+            .ThenBy(i => i.InventoryId)
+            .First()
+            .PurchasePrice;
+    }
 }

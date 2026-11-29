@@ -76,7 +76,8 @@ public class Supplier
     public ICollection<Inventory> Inventories { get; set; } = new List<Inventory>();
 }
 
-[Table("Inventory")]
+
+[Table("Inventories")]
 public class Inventory
 {
     [Key]
@@ -100,12 +101,6 @@ public class Inventory
 
     [Required]
     public DateTime SupplyDate { get; set; } = DateTime.UtcNow;
-
-    [MaxLength(100)]
-    public string? BatchNumber { get; set; }
-
-    [MaxLength(500)]
-    public string? Notes { get; set; }
 
     // Navigation properties
     public Supplier? Supplier { get; set; }

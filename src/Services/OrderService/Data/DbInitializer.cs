@@ -1,8 +1,8 @@
+using Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OrderService.Models;
-using PharmacyManagement.Common.Models;
 
 namespace OrderService.Data;
 
@@ -46,11 +46,12 @@ public static class DbInitializer
             DoctorID = 2,
             OrderDate = DateTime.UtcNow.AddDays(-5),
             TotalAmount = 56.98m,
-            Status = OrderStatuses.Verified,
+            OrderStatus = OrderStatuses.Verified,
+            PaymentStatus = PaymentStatuses.Successful,
             OrderItems = new List<OrderItem>
             {
-                new() { DrugId = 1, DrugName = "Paracetamol 500mg", Quantity = 2, UnitPrice = 9.99m },
-                new() { DrugId = 2, DrugName = "Amoxicillin 250mg", Quantity = 2, UnitPrice = 18.50m }
+                new() { DrugId = 1, DrugName = "Paracetamol 500mg", Quantity = 2, UnitPrice = 9.99m, UnitCost = 5.50m },
+                new() { DrugId = 2, DrugName = "Amoxicillin 250mg", Quantity = 2, UnitPrice = 18.50m, UnitCost = 11.00m }
             }
         };
 
@@ -59,10 +60,11 @@ public static class DbInitializer
             DoctorID = 2,
             OrderDate = DateTime.UtcNow.AddDays(-2),
             TotalAmount = 24.00m,
-            Status = OrderStatuses.PickedUp,
+            OrderStatus = OrderStatuses.PickedUp,
+            PaymentStatus = PaymentStatuses.Successful,
             OrderItems = new List<OrderItem>
             {
-                new() { DrugId = 3, DrugName = "Ibuprofen 400mg", Quantity = 2, UnitPrice = 12.00m }
+                new() { DrugId = 3, DrugName = "Ibuprofen 400mg", Quantity = 2, UnitPrice = 12.00m, UnitCost = 7.00m }
             }
         };
 
@@ -71,7 +73,8 @@ public static class DbInitializer
             DoctorID = 2,
             OrderDate = DateTime.UtcNow.AddHours(-3),
             TotalAmount = 31.50m,
-            Status = OrderStatuses.Pending,
+            OrderStatus = OrderStatuses.Pending,
+            PaymentStatus = PaymentStatuses.Pending,
             OrderItems = new List<OrderItem>
             {
                 new() { DrugId = 4, DrugName = "Metformin 500mg", Quantity = 2, UnitPrice = 15.75m }

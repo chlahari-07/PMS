@@ -2,33 +2,19 @@ using System.ComponentModel.DataAnnotations;
 
 namespace PaymentService.DTOs;
 
-public class ProcessPaymentDto
+public class SimulatePaymentRequest
 {
     [Required]
+    [Range(1, int.MaxValue, ErrorMessage = "OrderId must be greater than zero.")]
     public int OrderId { get; set; }
 
     [Required]
-    [Range(0.01, 1000000.00, ErrorMessage = "Payment amount must be greater than zero.")]
-    public decimal Amount { get; set; }
+    [StringLength(20, MinimumLength = 1, ErrorMessage = "PaymentMethod must be between 1 and 20 characters.")]
+    public string PaymentMethod { get; set; } = "UPI";
 
     [Required]
-    [StringLength(50)]
-    public string PaymentMethod { get; set; } = "CreditCard"; // CreditCard, DebitCard, UPI, NetBanking, Cash
-}
-
-public class SimulatePaymentDto
-{
-    [Required]
-    public int OrderId { get; set; }
-
-    [Required]
-    [Range(0.01, 1000000.00, ErrorMessage = "Payment amount must be greater than zero.")]
-    public decimal Amount { get; set; }
-
-    [StringLength(50)]
-    public string PaymentMethod { get; set; } = "UPI"; // CreditCard, DebitCard, UPI, NetBanking, Cash
-
-    public bool SimulateFailure { get; set; } = false; // Toggle to test failed payment handling
+    [RegularExpression("^(Success|Failure)$", ErrorMessage = "Outcome must be either 'Success' or 'Failure'.")]
+    public string Outcome { get; set; } = "Success";
 }
 
 public class PaymentResponseDto
@@ -39,14 +25,6 @@ public class PaymentResponseDto
     public DateTime PaymentDate { get; set; }
     public string PaymentMethod { get; set; } = string.Empty;
     public string PaymentStatus { get; set; } = string.Empty;
-    public string? TransactionReference { get; set; }
-}
-
-public class UpdatePaymentStatusDto
-{
-    [Required]
-    [RegularExpression("^(Pending|Completed|Failed)$", ErrorMessage = "Status must be Pending, Completed, or Failed.")]
-    public string PaymentStatus { get; set; } = string.Empty;
 }
 
 public class OrderValidationResultDto
@@ -54,5 +32,15 @@ public class OrderValidationResultDto
     public int OrderId { get; set; }
     public int DoctorID { get; set; }
     public decimal TotalAmount { get; set; }
-    public string Status { get; set; } = string.Empty;
+    public string OrderStatus { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
+}
+
+public class OrderPaymentSyncResultDto
+{
+    public int OrderId { get; set; }
+    public string OrderStatus { get; set; } = string.Empty;
+    public string PaymentStatus { get; set; } = string.Empty;
+    public bool WasCancelled { get; set; }
+    public string Message { get; set; } = string.Empty;
 }

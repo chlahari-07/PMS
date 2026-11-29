@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Common;
 
 namespace PaymentService.Models;
 
@@ -14,19 +15,17 @@ public class Payment
     public int OrderId { get; set; } // Logical FK from Order table in OrderService (1:1 Order to Payment)
 
     [Required]
-    [Column(TypeName = "decimal(18,2)")]
+    [Column(TypeName = "decimal(10,2)")]
     public decimal Amount { get; set; }
 
+    [Column(TypeName = "datetime")]
     public DateTime PaymentDate { get; set; } = DateTime.UtcNow;
 
     [Required]
-    [MaxLength(50)]
-    public string PaymentMethod { get; set; } = "CreditCard"; // CreditCard, DebitCard, UPI, NetBanking, Cash
+    [MaxLength(20)]
+    public string PaymentMethod { get; set; } = "UPI";
 
     [Required]
     [MaxLength(20)]
-    public string PaymentStatus { get; set; } = "Pending"; // Pending, Completed, Failed
-
-    [MaxLength(100)]
-    public string? TransactionReference { get; set; }
+    public string PaymentStatus { get; set; } = PaymentStatuses.Pending;
 }

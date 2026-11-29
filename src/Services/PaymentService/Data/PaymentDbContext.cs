@@ -18,12 +18,13 @@ public class PaymentDbContext : DbContext
         modelBuilder.Entity<Payment>(entity =>
         {
             entity.HasKey(p => p.PaymentId);
-            // 1:1 relationship constraint: Order to Payment has 1:1
+            // 1:1 cross-service order reference
             entity.HasIndex(p => p.OrderId).IsUnique();
-            entity.Property(p => p.Amount).HasPrecision(18, 2);
-            entity.Property(p => p.PaymentMethod).IsRequired().HasMaxLength(50);
-            entity.Property(p => p.PaymentStatus).IsRequired().HasMaxLength(20);
-            entity.Property(p => p.PaymentDate).HasDefaultValueSql("GETUTCDATE()");
+            entity.Property(p => p.OrderId).IsRequired();
+            entity.Property(p => p.Amount).HasPrecision(10, 2).HasColumnType("decimal(10,2)");
+            entity.Property(p => p.PaymentDate).HasColumnType("datetime").HasDefaultValueSql("GETUTCDATE()");
+            entity.Property(p => p.PaymentMethod).IsRequired().HasMaxLength(20).HasColumnType("varchar(20)");
+            entity.Property(p => p.PaymentStatus).IsRequired().HasMaxLength(20).HasColumnType("varchar(20)");
         });
     }
 }

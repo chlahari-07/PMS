@@ -1,9 +1,10 @@
 using System.Net.Http.Json;
+using Common;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using OrderService.DTOs;
-using PharmacyManagement.Common.Models;
-using PharmacyManagement.Common.Security;
+using OrderService.Models;
+using OrderService.Security;
 
 namespace OrderService.Services;
 

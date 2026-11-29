@@ -1,10 +1,11 @@
 using System.Text;
+using Common;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 
-namespace PharmacyManagement.Common.Security;
+namespace AuthService.Security;
 
 public static class AuthenticationExtensions
 {
@@ -51,9 +52,9 @@ public static class AuthenticationExtensions
 
         services.AddAuthorization(options =>
         {
-            options.AddPolicy("AdminOnly", policy => policy.RequireRole(Models.UserRoles.Admin));
-            options.AddPolicy("DoctorOnly", policy => policy.RequireRole(Models.UserRoles.Doctor));
-            options.AddPolicy("AdminOrDoctor", policy => policy.RequireRole(Models.UserRoles.Admin, Models.UserRoles.Doctor));
+            options.AddPolicy("AdminOnly", policy => policy.RequireRole(UserRoles.Admin));
+            options.AddPolicy("DoctorOnly", policy => policy.RequireRole(UserRoles.Doctor));
+            options.AddPolicy("AdminOrDoctor", policy => policy.RequireRole(UserRoles.Admin, UserRoles.Doctor));
         });
 
         return services;
