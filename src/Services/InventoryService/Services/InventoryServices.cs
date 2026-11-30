@@ -101,19 +101,6 @@ public class DrugService : IDrugService
         };
 
         var created = await _drugRepository.AddAsync(drug);
-        if (created.Quantity > 0)
-        {
-            await _drugRepository.AddStockBatchAsync(new StockBatch
-            {
-                DrugId = created.DrugId,
-                InventoryId = null,
-                PurchasePrice = null,
-                InitialQuantity = created.Quantity,
-                RemainingQuantity = created.Quantity,
-                SupplyDate = created.CreatedDate,
-                IsOpeningStock = true
-            });
-        }
 
         return ApiResponse<DrugDto>.SuccessResult(MapToDto(created), "Drug added successfully.");
     }
@@ -219,23 +206,8 @@ public class DrugService : IDrugService
         {
             await _drugRepository.ExecuteInTransactionAsync(async () =>
             {
-                // OrderId-based idempotency: if active allocations already exist for this OrderId, return them
-                if (request.OrderId.HasValue && request.OrderId.Value > 0)
-                {
-                    var existingAllocations = await _drugRepository.GetAllocationsByOrderIdAsync(request.OrderId.Value);
-                    var activeAllocations = existingAllocations.Where(a => !a.IsRestored).ToList();
-                    if (activeAllocations.Count > 0)
-                    {
-                        var existingCosts = BuildCostSummaryFromAllocations(activeAllocations);
-                        result = ApiResponse<DeductStockResultDto>.SuccessResult(
-                            new DeductStockResultDto { OrderId = request.OrderId, DrugCosts = existingCosts },
-                            "Stock already allocated for this order.");
-                        return;
-                    }
-                }
-
-                // Pre-check all items and FIFO batch availability so non-relational InMemory runs are also atomic
-                var plannedDeductions = new List<(int DrugId, int TotalQuantity, List<(StockBatch Batch, int Take)> Batches)>();
+                // Pre-check all items so non-relational InMemory runs are also atomic
+                var plannedDeductions = new List<(int DrugId, int TotalQuantity)>();
                 var preCheckErrors = new List<string>();
                 foreach (var item in aggregated)
                 {
@@ -256,27 +228,7 @@ public class DrugService : IDrugService
                         continue;
                     }
 
-                    var batches = await _drugRepository.GetAvailableBatchesFifoAsync(item.DrugId);
-                    int remaining = item.TotalQuantity;
-                    var takes = new List<(StockBatch Batch, int Take)>();
-                    foreach (var batch in batches)
-                    {
-                        if (remaining <= 0) break;
-                        int take = Math.Min(batch.RemainingQuantity, remaining);
-                        if (take > 0)
-                        {
-                            takes.Add((batch, take));
-                            remaining -= take;
-                        }
-                    }
-
-                    if (remaining > 0)
-                    {
-                        preCheckErrors.Add($"Insufficient batch stock for '{drug.DrugName}'. Short by {remaining} unit(s).");
-                        continue;
-                    }
-
-                    plannedDeductions.Add((item.DrugId, item.TotalQuantity, takes));
+                    plannedDeductions.Add((item.DrugId, item.TotalQuantity));
                 }
 
                 if (preCheckErrors.Count > 0)
@@ -287,7 +239,7 @@ public class DrugService : IDrugService
                     return;
                 }
 
-                var allocationsToAdd = new List<OrderBatchAllocation>();
+                var latestPrices = await _drugRepository.GetLatestPurchasePricesAsync();
                 var drugCosts = new List<DeductedDrugCostDto>();
 
                 foreach (var plan in plannedDeductions)
@@ -297,45 +249,9 @@ public class DrugService : IDrugService
                         throw new InvalidOperationException($"Concurrent stock deduction failed for Drug ID {plan.DrugId} due to insufficient available stock.");
                     }
 
-                    decimal knownCost = 0m;
-                    bool hasUnknownCost = false;
-
-                    foreach (var (batch, take) in plan.Batches)
-                    {
-                        if (!await _drugRepository.TryDeductBatchAtomicAsync(batch.StockBatchId, take))
-                        {
-                            throw new InvalidOperationException($"Concurrent batch deduction failed for StockBatch ID {batch.StockBatchId}.");
-                        }
-
-                        if (batch.PurchasePrice.HasValue)
-                        {
-                            knownCost += take * batch.PurchasePrice.Value;
-                        }
-                        else
-                        {
-                            hasUnknownCost = true;
-                        }
-
-                        if (request.OrderId.HasValue && request.OrderId.Value > 0)
-                        {
-                            allocationsToAdd.Add(new OrderBatchAllocation
-                            {
-                                OrderId = request.OrderId.Value,
-                                DrugId = plan.DrugId,
-                                StockBatchId = batch.StockBatchId,
-                                InventoryId = batch.InventoryId,
-                                AllocatedQuantity = take,
-                                PurchasePrice = batch.PurchasePrice,
-                                IsRestored = false,
-                                CreatedDate = DateTime.UtcNow
-                            });
-                        }
-                    }
-
-                    decimal? totalCost = hasUnknownCost ? null : knownCost;
-                    decimal? unitCost = totalCost.HasValue && plan.TotalQuantity > 0
-                        ? Math.Round(totalCost.Value / plan.TotalQuantity, 4, MidpointRounding.AwayFromZero)
-                        : null;
+                    bool hasPrice = latestPrices.TryGetValue(plan.DrugId, out var purchasePrice);
+                    decimal? unitCost = hasPrice ? purchasePrice : null;
+                    decimal? totalCost = hasPrice ? Math.Round(purchasePrice * plan.TotalQuantity, 2, MidpointRounding.AwayFromZero) : null;
 
                     drugCosts.Add(new DeductedDrugCostDto
                     {
@@ -343,13 +259,8 @@ public class DrugService : IDrugService
                         Quantity = plan.TotalQuantity,
                         TotalCost = totalCost,
                         UnitCost = unitCost,
-                        HasUnknownCost = hasUnknownCost
+                        HasUnknownCost = !hasPrice
                     });
-                }
-
-                if (allocationsToAdd.Count > 0)
-                {
-                    await _drugRepository.AddOrderBatchAllocationsAsync(allocationsToAdd);
                 }
 
                 result = ApiResponse<DeductStockResultDto>.SuccessResult(
@@ -366,32 +277,6 @@ public class DrugService : IDrugService
         }
 
         return result ?? ApiResponse<DeductStockResultDto>.FailureResult("Stock deduction failed.");
-    }
-
-    private static List<DeductedDrugCostDto> BuildCostSummaryFromAllocations(List<OrderBatchAllocation> allocations)
-    {
-        return allocations
-            .GroupBy(a => a.DrugId)
-            .OrderBy(g => g.Key)
-            .Select(g =>
-            {
-                int qty = g.Sum(a => a.AllocatedQuantity);
-                bool hasUnknown = g.Any(a => !a.PurchasePrice.HasValue);
-                decimal? totalCost = hasUnknown ? null : g.Sum(a => a.AllocatedQuantity * a.PurchasePrice!.Value);
-                decimal? unitCost = totalCost.HasValue && qty > 0
-                    ? Math.Round(totalCost.Value / qty, 4, MidpointRounding.AwayFromZero)
-                    : null;
-
-                return new DeductedDrugCostDto
-                {
-                    DrugId = g.Key,
-                    Quantity = qty,
-                    TotalCost = totalCost,
-                    UnitCost = unitCost,
-                    HasUnknownCost = hasUnknown
-                };
-            })
-            .ToList();
     }
 
     public async Task<ApiResponse<bool>> RestoreStockAsync(DeductStockRequestDto request)
@@ -415,39 +300,9 @@ public class DrugService : IDrugService
         ApiResponse<bool>? result = null;
         await _drugRepository.ExecuteInTransactionAsync(async () =>
         {
-            if (request.OrderId.HasValue && request.OrderId.Value > 0)
-            {
-                var allocations = await _drugRepository.GetAllocationsByOrderIdAsync(request.OrderId.Value);
-                if (allocations.Count > 0)
-                {
-                    var pendingRestorations = allocations.Where(a => !a.IsRestored).ToList();
-                    if (pendingRestorations.Count == 0)
-                    {
-                        result = ApiResponse<bool>.SuccessResult(true, "Stock already restored for this order.");
-                        return;
-                    }
-
-                    foreach (var alloc in pendingRestorations.OrderBy(a => a.DrugId).ThenBy(a => a.StockBatchId))
-                    {
-                        await _drugRepository.TryRestoreBatchAtomicAsync(alloc.StockBatchId, alloc.AllocatedQuantity);
-                        alloc.IsRestored = true;
-                        alloc.RestoredDate = DateTime.UtcNow;
-                    }
-
-                    foreach (var drugGroup in pendingRestorations.GroupBy(a => a.DrugId).OrderBy(g => g.Key))
-                    {
-                        await _drugRepository.TryIncrementDrugStockAtomicAsync(drugGroup.Key, drugGroup.Sum(x => x.AllocatedQuantity));
-                    }
-
-                    await _drugRepository.SaveChangesAsync();
-                    result = ApiResponse<bool>.SuccessResult(true, "Stock restored to original batches successfully.");
-                    return;
-                }
-            }
-
             if (aggregated.Count == 0)
             {
-                result = ApiResponse<bool>.FailureResult("No batch allocations or items found to restore.");
+                result = ApiResponse<bool>.FailureResult("No items found to restore.");
                 return;
             }
 
@@ -701,19 +556,9 @@ public class InventoryServiceClass : IInventoryService
             SupplyDate = supplyDate
         };
 
-        var batch = new StockBatch
-        {
-            DrugId = dto.DrugId,
-            PurchasePrice = dto.PurchasePrice,
-            InitialQuantity = dto.QuantitySupplied,
-            RemainingQuantity = dto.QuantitySupplied,
-            SupplyDate = supplyDate,
-            IsOpeningStock = false
-        };
-
         try
         {
-            var created = await _inventoryRepository.AddStockAtomicAsync(inventory, batch, dto.DrugId, dto.QuantitySupplied);
+            var created = await _inventoryRepository.AddStockAtomicAsync(inventory, dto.DrugId, dto.QuantitySupplied);
 
             var responseDto = new InventoryDto
             {

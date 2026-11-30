@@ -435,7 +435,7 @@ public class InventoryServiceTests
     }
 
     [Test]
-    public async Task DeductStock_FifoSpansMultipleBatches_ResolvesEqualDatesByInventoryId_AndCalculatesExactCost()
+    public async Task DeductStock_UsesLatestPurchasePriceFromInventories_AndUpdatesDrugQuantity()
     {
         using var context = CreateDbContext();
         var invRepo = new InventoryRepository(context);
@@ -462,14 +462,13 @@ public class InventoryServiceTests
             IsAvailable = false
         });
 
-        var sameDate = new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc);
         await invService.AddInventoryStockAsync(new CreateInventoryStockDto
         {
             SupplierId = supplier.SupplierId,
             DrugId = drug.DrugId,
             PurchasePrice = 5m,
             QuantitySupplied = 100,
-            SupplyDate = sameDate
+            SupplyDate = DateTime.UtcNow.AddDays(-2)
         });
         await invService.AddInventoryStockAsync(new CreateInventoryStockDto
         {
@@ -477,7 +476,7 @@ public class InventoryServiceTests
             DrugId = drug.DrugId,
             PurchasePrice = 7m,
             QuantitySupplied = 100,
-            SupplyDate = sameDate
+            SupplyDate = DateTime.UtcNow.AddDays(-1)
         });
 
         var result = await drugService.DeductStockAsync(new DeductStockRequestDto
@@ -487,17 +486,14 @@ public class InventoryServiceTests
         });
 
         Assert.That(result.Success, Is.True);
-        Assert.That(result.Data!.DrugCosts.Single().TotalCost, Is.EqualTo(640m)); // (100*5) + (20*7)
+        Assert.That(result.Data!.DrugCosts.Single().UnitCost, Is.EqualTo(7m));
+        Assert.That(result.Data.DrugCosts.Single().TotalCost, Is.EqualTo(840m)); // 120 * 7 (latest purchase price)
         Assert.That(result.Data.DrugCosts.Single().HasUnknownCost, Is.False);
-
-        var batches = await context.StockBatches.OrderBy(b => b.InventoryId).ToListAsync();
-        Assert.That(batches[0].RemainingQuantity, Is.EqualTo(0));
-        Assert.That(batches[1].RemainingQuantity, Is.EqualTo(80));
         Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(80));
     }
 
     [Test]
-    public async Task DeductAndRestore_WithOrderId_AreIdempotent_AndRestoreExactOriginalBatches()
+    public async Task DeductAndRestore_UpdatesDrugQuantityAccurately()
     {
         using var context = CreateDbContext();
         var invRepo = new InventoryRepository(context);
@@ -547,21 +543,13 @@ public class InventoryServiceTests
             Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 15 } }
         };
 
-        var firstDeduct = await drugService.DeductStockAsync(req);
-        var retryDeduct = await drugService.DeductStockAsync(req);
-        Assert.That(firstDeduct.Success, Is.True);
-        Assert.That(retryDeduct.Success, Is.True);
+        var deduct = await drugService.DeductStockAsync(req);
+        Assert.That(deduct.Success, Is.True);
         Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(5));
 
-        var firstRestore = await drugService.RestoreStockAsync(req);
-        var retryRestore = await drugService.RestoreStockAsync(req);
-        Assert.That(firstRestore.Success, Is.True);
-        Assert.That(retryRestore.Success, Is.True);
+        var restore = await drugService.RestoreStockAsync(req);
+        Assert.That(restore.Success, Is.True);
         Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(20));
-
-        var batches = await context.StockBatches.OrderBy(b => b.StockBatchId).ToListAsync();
-        Assert.That(batches[0].RemainingQuantity, Is.EqualTo(10));
-        Assert.That(batches[1].RemainingQuantity, Is.EqualTo(10));
     }
 
     [Test]
@@ -665,17 +653,6 @@ public class SqlServerConcurrencyTests
                 setupCtx.Drugs.Add(drug);
                 await setupCtx.SaveChangesAsync();
 
-                setupCtx.StockBatches.Add(new StockBatch
-                {
-                    DrugId = drug.DrugId,
-                    PurchasePrice = 8m,
-                    InitialQuantity = 10,
-                    RemainingQuantity = 10,
-                    SupplyDate = DateTime.UtcNow.AddDays(-1),
-                    IsOpeningStock = false
-                });
-                await setupCtx.SaveChangesAsync();
-
                 // 1. Two simultaneous requests each deduct 7 units when available stock is 10
                 async Task<bool> RunDeductAsync(int orderId)
                 {
@@ -696,9 +673,7 @@ public class SqlServerConcurrencyTests
                 using (var checkCtx = CreateSqlContext(connStr))
                 {
                     var dbDrug = await checkCtx.Drugs.SingleAsync(d => d.DrugId == drug.DrugId);
-                    var dbBatch = await checkCtx.StockBatches.SingleAsync(b => b.DrugId == drug.DrugId);
                     Assert.That(dbDrug.Quantity, Is.EqualTo(3));
-                    Assert.That(dbBatch.RemainingQuantity, Is.EqualTo(3));
                 }
 
                 // 2. Two simultaneous inward stock requests (+25 and +35) must not overwrite each other

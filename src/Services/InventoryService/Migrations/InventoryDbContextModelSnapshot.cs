@@ -106,93 +106,6 @@ namespace InventoryService.Migrations
                     b.ToTable("Inventories");
                 });
 
-            modelBuilder.Entity("InventoryService.Models.OrderBatchAllocation", b =>
-                {
-                    b.Property<int>("OrderBatchAllocationId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("OrderBatchAllocationId"));
-
-                    b.Property<int>("AllocatedQuantity")
-                        .HasColumnType("int");
-
-                    b.Property<DateTime>("CreatedDate")
-                        .HasColumnType("datetime2");
-
-                    b.Property<int>("DrugId")
-                        .HasColumnType("int");
-
-                    b.Property<int?>("InventoryId")
-                        .HasColumnType("int");
-
-                    b.Property<bool>("IsRestored")
-                        .HasColumnType("bit");
-
-                    b.Property<int>("OrderId")
-                        .HasColumnType("int");
-
-                    b.Property<decimal?>("PurchasePrice")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<DateTime?>("RestoredDate")
-                        .HasColumnType("datetime2");
-
-                    b.Property<int>("StockBatchId")
-                        .HasColumnType("int");
-
-                    b.HasKey("OrderBatchAllocationId");
-
-                    b.HasIndex("OrderId");
-
-                    b.HasIndex("StockBatchId");
-
-                    b.HasIndex("OrderId", "DrugId", "StockBatchId")
-                        .IsUnique();
-
-                    b.ToTable("OrderBatchAllocations");
-                });
-
-            modelBuilder.Entity("InventoryService.Models.StockBatch", b =>
-                {
-                    b.Property<int>("StockBatchId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("StockBatchId"));
-
-                    b.Property<int>("DrugId")
-                        .HasColumnType("int");
-
-                    b.Property<int>("InitialQuantity")
-                        .HasColumnType("int");
-
-                    b.Property<int?>("InventoryId")
-                        .HasColumnType("int");
-
-                    b.Property<bool>("IsOpeningStock")
-                        .HasColumnType("bit");
-
-                    b.Property<decimal?>("PurchasePrice")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<int>("RemainingQuantity")
-                        .HasColumnType("int");
-
-                    b.Property<DateTime>("SupplyDate")
-                        .HasColumnType("datetime2");
-
-                    b.HasKey("StockBatchId");
-
-                    b.HasIndex("InventoryId");
-
-                    b.HasIndex("DrugId", "SupplyDate", "StockBatchId");
-
-                    b.ToTable("StockBatches");
-                });
-
             modelBuilder.Entity("InventoryService.Models.Supplier", b =>
                 {
                     b.Property<int>("SupplierId")
@@ -243,35 +156,6 @@ namespace InventoryService.Migrations
                     b.Navigation("Drug");
 
                     b.Navigation("Supplier");
-                });
-
-            modelBuilder.Entity("InventoryService.Models.OrderBatchAllocation", b =>
-                {
-                    b.HasOne("InventoryService.Models.StockBatch", "StockBatch")
-                        .WithMany()
-                        .HasForeignKey("StockBatchId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("StockBatch");
-                });
-
-            modelBuilder.Entity("InventoryService.Models.StockBatch", b =>
-                {
-                    b.HasOne("InventoryService.Models.Drug", "Drug")
-                        .WithMany()
-                        .HasForeignKey("DrugId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("InventoryService.Models.Inventory", "Inventory")
-                        .WithMany()
-                        .HasForeignKey("InventoryId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.Navigation("Drug");
-
-                    b.Navigation("Inventory");
                 });
 
             modelBuilder.Entity("InventoryService.Models.Drug", b =>

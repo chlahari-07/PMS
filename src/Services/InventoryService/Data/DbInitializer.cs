@@ -214,59 +214,5 @@ public static class DbInitializer
         {
             logger.LogInformation("Inventory records already exist. Skipping inventory seeding.");
         }
-
-        // 4. Reconcile StockBatches if empty (for InMemory or newly seeded DBs)
-        if (!await context.StockBatches.AnyAsync())
-        {
-            var drugs = await context.Drugs.ToListAsync();
-            var inventoriesByDrug = (await context.Inventories
-                .OrderBy(i => i.SupplyDate)
-                .ThenBy(i => i.InventoryId)
-                .ToListAsync())
-                .GroupBy(i => i.DrugId)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            var batchesToSeed = new List<StockBatch>();
-            foreach (var drug in drugs)
-            {
-                if (inventoriesByDrug.TryGetValue(drug.DrugId, out var drugInventories) &&
-                    drugInventories.Sum(i => i.QuantitySupplied) == drug.Quantity)
-                {
-                    foreach (var inv in drugInventories)
-                    {
-                        batchesToSeed.Add(new StockBatch
-                        {
-                            DrugId = inv.DrugId,
-                            InventoryId = inv.InventoryId,
-                            PurchasePrice = inv.PurchasePrice,
-                            InitialQuantity = inv.QuantitySupplied,
-                            RemainingQuantity = inv.QuantitySupplied,
-                            SupplyDate = inv.SupplyDate,
-                            IsOpeningStock = false
-                        });
-                    }
-                }
-                else if (drug.Quantity > 0)
-                {
-                    batchesToSeed.Add(new StockBatch
-                    {
-                        DrugId = drug.DrugId,
-                        InventoryId = null,
-                        PurchasePrice = null,
-                        InitialQuantity = drug.Quantity,
-                        RemainingQuantity = drug.Quantity,
-                        SupplyDate = drug.CreatedDate,
-                        IsOpeningStock = true
-                    });
-                }
-            }
-
-            if (batchesToSeed.Count > 0)
-            {
-                context.StockBatches.AddRange(batchesToSeed);
-                await context.SaveChangesAsync();
-                logger.LogInformation("StockBatch records initialized ({Count} batches).", batchesToSeed.Count);
-            }
-        }
     }
 }

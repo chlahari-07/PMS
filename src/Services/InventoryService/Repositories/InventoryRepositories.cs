@@ -22,12 +22,6 @@ public interface IDrugRepository
     Task<Dictionary<int, decimal>> GetLatestPurchasePricesAsync();
     Task<bool> TryDeductDrugStockAtomicAsync(int drugId, int quantity);
     Task<bool> TryIncrementDrugStockAtomicAsync(int drugId, int quantityToAdd);
-    Task<List<StockBatch>> GetAvailableBatchesFifoAsync(int drugId);
-    Task<bool> TryDeductBatchAtomicAsync(int stockBatchId, int quantity);
-    Task TryRestoreBatchAtomicAsync(int stockBatchId, int quantity);
-    Task AddStockBatchAsync(StockBatch batch);
-    Task<List<OrderBatchAllocation>> GetAllocationsByOrderIdAsync(int orderId);
-    Task AddOrderBatchAllocationsAsync(IEnumerable<OrderBatchAllocation> allocations);
 }
 
 public class DrugRepository : IDrugRepository
@@ -234,95 +228,6 @@ public class DrugRepository : IDrugRepository
 
         return rowsAffected == 1;
     }
-
-    public async Task<List<StockBatch>> GetAvailableBatchesFifoAsync(int drugId)
-    {
-        if (!_context.Database.IsRelational())
-        {
-            return await _context.StockBatches
-                .Where(b => b.DrugId == drugId && b.RemainingQuantity > 0)
-                .OrderBy(b => b.SupplyDate)
-                .ThenBy(b => b.InventoryId ?? int.MaxValue)
-                .ThenBy(b => b.StockBatchId)
-                .ToListAsync();
-        }
-
-        return await _context.StockBatches
-            .FromSqlInterpolated($"""
-                SELECT *
-                FROM StockBatches WITH (UPDLOCK, ROWLOCK)
-                WHERE DrugId = {drugId} AND RemainingQuantity > 0
-                ORDER BY SupplyDate ASC, CASE WHEN InventoryId IS NULL THEN 1 ELSE 0 END ASC, InventoryId ASC, StockBatchId ASC
-                """)
-            .AsNoTracking()
-            .ToListAsync();
-    }
-
-    public async Task<bool> TryDeductBatchAtomicAsync(int stockBatchId, int quantity)
-    {
-        if (!_context.Database.IsRelational())
-        {
-            var batch = await _context.StockBatches.FirstOrDefaultAsync(b => b.StockBatchId == stockBatchId);
-            if (batch == null || batch.RemainingQuantity < quantity)
-            {
-                return false;
-            }
-
-            batch.RemainingQuantity -= quantity;
-            await _context.SaveChangesAsync();
-            return true;
-        }
-
-        var rowsAffected = await _context.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE StockBatches
-            SET RemainingQuantity = RemainingQuantity - {quantity}
-            WHERE StockBatchId = {stockBatchId}
-              AND RemainingQuantity >= {quantity}
-            """);
-
-        return rowsAffected == 1;
-    }
-
-    public async Task TryRestoreBatchAtomicAsync(int stockBatchId, int quantity)
-    {
-        if (!_context.Database.IsRelational())
-        {
-            var batch = await _context.StockBatches.FirstOrDefaultAsync(b => b.StockBatchId == stockBatchId);
-            if (batch != null)
-            {
-                batch.RemainingQuantity += quantity;
-                await _context.SaveChangesAsync();
-            }
-            return;
-        }
-
-        await _context.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE StockBatches
-            SET RemainingQuantity = RemainingQuantity + {quantity}
-            WHERE StockBatchId = {stockBatchId}
-            """);
-    }
-
-    public async Task AddStockBatchAsync(StockBatch batch)
-    {
-        await _context.StockBatches.AddAsync(batch);
-        await _context.SaveChangesAsync();
-    }
-
-    public async Task<List<OrderBatchAllocation>> GetAllocationsByOrderIdAsync(int orderId)
-    {
-        return await _context.OrderBatchAllocations
-            .Where(a => a.OrderId == orderId)
-            .OrderBy(a => a.DrugId)
-            .ThenBy(a => a.OrderBatchAllocationId)
-            .ToListAsync();
-    }
-
-    public async Task AddOrderBatchAllocationsAsync(IEnumerable<OrderBatchAllocation> allocations)
-    {
-        await _context.OrderBatchAllocations.AddRangeAsync(allocations);
-        await _context.SaveChangesAsync();
-    }
 }
 
 public interface ISupplierRepository
@@ -388,7 +293,7 @@ public interface IInventoryRepository
     Task<IEnumerable<Inventory>> GetAllWithDetailsAsync();
     Task<Inventory?> GetByIdAsync(int inventoryId);
     Task<Inventory> AddAsync(Inventory inventory);
-    Task<Inventory> AddStockAtomicAsync(Inventory inventory, StockBatch batch, int drugId, int quantitySupplied);
+    Task<Inventory> AddStockAtomicAsync(Inventory inventory, int drugId, int quantitySupplied);
 }
 
 public class InventoryRepository : IInventoryRepository
@@ -426,15 +331,11 @@ public class InventoryRepository : IInventoryRepository
         return inventory;
     }
 
-    public async Task<Inventory> AddStockAtomicAsync(Inventory inventory, StockBatch batch, int drugId, int quantitySupplied)
+    public async Task<Inventory> AddStockAtomicAsync(Inventory inventory, int drugId, int quantitySupplied)
     {
         async Task<Inventory> ExecuteCoreAsync()
         {
             await _context.Inventories.AddAsync(inventory);
-            await _context.SaveChangesAsync();
-
-            batch.InventoryId = inventory.InventoryId;
-            await _context.StockBatches.AddAsync(batch);
 
             if (!_context.Database.IsRelational())
             {

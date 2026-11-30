@@ -12,8 +12,6 @@ public class InventoryDbContext : DbContext
     public DbSet<Drug> Drugs => Set<Drug>();
     public DbSet<Supplier> Suppliers => Set<Supplier>();
     public DbSet<Inventory> Inventories => Set<Inventory>();
-    public DbSet<StockBatch> StockBatches => Set<StockBatch>();
-    public DbSet<OrderBatchAllocation> OrderBatchAllocations => Set<OrderBatchAllocation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -55,36 +53,6 @@ public class InventoryDbContext : DbContext
             entity.HasOne(i => i.Drug)
                   .WithMany(d => d.Inventories)
                   .HasForeignKey(i => i.DrugId)
-                  .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        modelBuilder.Entity<StockBatch>(entity =>
-        {
-            entity.HasKey(b => b.StockBatchId);
-            entity.Property(b => b.PurchasePrice).HasPrecision(18, 2);
-            entity.HasIndex(b => new { b.DrugId, b.SupplyDate, b.StockBatchId });
-
-            entity.HasOne(b => b.Drug)
-                  .WithMany()
-                  .HasForeignKey(b => b.DrugId)
-                  .OnDelete(DeleteBehavior.Restrict);
-
-            entity.HasOne(b => b.Inventory)
-                  .WithMany()
-                  .HasForeignKey(b => b.InventoryId)
-                  .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        modelBuilder.Entity<OrderBatchAllocation>(entity =>
-        {
-            entity.HasKey(a => a.OrderBatchAllocationId);
-            entity.Property(a => a.PurchasePrice).HasPrecision(18, 2);
-            entity.HasIndex(a => new { a.OrderId, a.DrugId, a.StockBatchId }).IsUnique();
-            entity.HasIndex(a => a.OrderId);
-
-            entity.HasOne(a => a.StockBatch)
-                  .WithMany()
-                  .HasForeignKey(a => a.StockBatchId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
     }
