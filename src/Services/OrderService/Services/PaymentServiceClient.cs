@@ -1,6 +1,5 @@
 using System.Net;
-using System.Net.Http.Json;
-using Common;
+using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using OrderService.Models;
@@ -52,8 +51,13 @@ public class PaymentServiceClient : IPaymentServiceClient
             string? errorMsg = null;
             try
             {
-                var body = await response.Content.ReadFromJsonAsync<ApiResponse<object>>(cancellationToken: cancellationToken);
-                errorMsg = body?.Message;
+                using var doc = await JsonDocument.ParseAsync(
+                    await response.Content.ReadAsStreamAsync(cancellationToken),
+                    cancellationToken: cancellationToken);
+                if (doc.RootElement.TryGetProperty("message", out var msgProp))
+                {
+                    errorMsg = msgProp.GetString();
+                }
             }
             catch
             {

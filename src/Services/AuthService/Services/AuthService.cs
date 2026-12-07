@@ -10,18 +10,18 @@ namespace AuthService.Services;
 
 public interface IAuthService
 {
-    Task<ApiResponse<AuthResponseDto>> RegisterAsync(RegisterDto dto);
-    Task<ApiResponse<AuthResponseDto>> LoginAsync(LoginDto dto);
-    Task<ApiResponse<UserDto>> GetUserByIdAsync(int userId);
-    Task<ApiResponse<IEnumerable<UserDto>>> GetAllUsersAsync();
-    Task<ApiResponse<bool>> ValidateUserRoleAsync(int userId, string expectedRole);
+    Task<(AuthResponseDto? Data, string? ErrorMessage, List<string>? Errors)> RegisterAsync(RegisterDto dto);
+    Task<(AuthResponseDto? Data, string? ErrorMessage)> LoginAsync(LoginDto dto);
+    Task<UserDto?> GetUserByIdAsync(int userId);
+    Task<IEnumerable<UserDto>> GetAllUsersAsync();
+    Task<(bool Found, bool IsValidRole, string Message)> ValidateUserRoleAsync(int userId, string expectedRole);
 }
 
 public class AuthService : IAuthService
 {
     private static readonly Regex NameRegex = new(@"^[A-Za-z]{2,100}$", RegexOptions.Compiled);
     private static readonly Regex AllowedEmailRegex = new(
-        @"^[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|pharmacy\.com|yahoo\.com)$",
+        @"^[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|yahoo\.com)$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private readonly IUserRepository _userRepository;
@@ -33,29 +33,31 @@ public class AuthService : IAuthService
         _jwtSettings = jwtSettings;
     }
 
-    public async Task<ApiResponse<AuthResponseDto>> RegisterAsync(RegisterDto dto)
+    public async Task<(AuthResponseDto? Data, string? ErrorMessage, List<string>? Errors)> RegisterAsync(RegisterDto dto)
     {
         if (string.IsNullOrWhiteSpace(dto.Name) || !NameRegex.IsMatch(dto.Name))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
-                "Name must contain only English letters (A-Z, a-z) with length between 2 and 100 characters and no spaces, numbers, or special characters.");
+            return (null,
+                "Name must contain only English letters (A-Z, a-z) with length between 2 and 100 characters and no spaces, numbers, or special characters.",
+                null);
         }
 
         var email = dto.Email?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(email) || !AllowedEmailRegex.IsMatch(email))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
-                "Email must be a valid address from gmail.com, outlook.com, pharmacy.com, or yahoo.com.");
+            return (null,
+                "Email must be a valid address from gmail.com, outlook.com, or yahoo.com.",
+                null);
         }
 
         if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(phoneError);
+            return (null, phoneError, null);
         }
 
         if (await _userRepository.EmailExistsAsync(email))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
+            return (null,
                 "A user with this email address already exists.",
                 new List<string> { "Email is already registered." });
         }
@@ -78,7 +80,7 @@ public class AuthService : IAuthService
         }
         catch (DbUpdateException)
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
+            return (null,
                 "A user with this email address already exists.",
                 new List<string> { "Email is already registered." });
         }
@@ -100,22 +102,20 @@ public class AuthService : IAuthService
             ExpiryDate = DateTime.UtcNow.AddMinutes(_jwtSettings.ExpiryMinutes)
         };
 
-        return ApiResponse<AuthResponseDto>.SuccessResult(response, "User registered successfully.");
+        return (response, null, null);
     }
 
-    public async Task<ApiResponse<AuthResponseDto>> LoginAsync(LoginDto dto)
+    public async Task<(AuthResponseDto? Data, string? ErrorMessage)> LoginAsync(LoginDto dto)
     {
         var user = await _userRepository.GetByEmailAsync(dto.Email);
         if (user == null || !PasswordHasher.VerifyPassword(dto.Password, user.PasswordHash))
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
-                "Invalid email or password.");
+            return (null, "Invalid email or password.");
         }
 
         if (!user.IsActive)
         {
-            return ApiResponse<AuthResponseDto>.FailureResult(
-                "Account is deactivated. Please contact support.");
+            return (null, "Account is deactivated. Please contact support.");
         }
 
         var token = JwtTokenGenerator.GenerateToken(
@@ -135,18 +135,18 @@ public class AuthService : IAuthService
             ExpiryDate = DateTime.UtcNow.AddMinutes(_jwtSettings.ExpiryMinutes)
         };
 
-        return ApiResponse<AuthResponseDto>.SuccessResult(response, "Login successful.");
+        return (response, null);
     }
 
-    public async Task<ApiResponse<UserDto>> GetUserByIdAsync(int userId)
+    public async Task<UserDto?> GetUserByIdAsync(int userId)
     {
         var user = await _userRepository.GetByIdAsync(userId);
         if (user == null)
         {
-            return ApiResponse<UserDto>.FailureResult("User not found.");
+            return null;
         }
 
-        var dto = new UserDto
+        return new UserDto
         {
             UserId = user.UserId,
             Name = user.Name,
@@ -156,14 +156,12 @@ public class AuthService : IAuthService
             IsActive = user.IsActive,
             CreatedDate = user.CreatedDate
         };
-
-        return ApiResponse<UserDto>.SuccessResult(dto);
     }
 
-    public async Task<ApiResponse<IEnumerable<UserDto>>> GetAllUsersAsync()
+    public async Task<IEnumerable<UserDto>> GetAllUsersAsync()
     {
         var users = await _userRepository.GetAllUsersAsync();
-        var dtos = users.Select(u => new UserDto
+        return users.Select(u => new UserDto
         {
             UserId = u.UserId,
             Name = u.Name,
@@ -173,20 +171,18 @@ public class AuthService : IAuthService
             IsActive = u.IsActive,
             CreatedDate = u.CreatedDate
         });
-
-        return ApiResponse<IEnumerable<UserDto>>.SuccessResult(dtos, "Users retrieved successfully.");
     }
 
-    public async Task<ApiResponse<bool>> ValidateUserRoleAsync(int userId, string expectedRole)
+    public async Task<(bool Found, bool IsValidRole, string Message)> ValidateUserRoleAsync(int userId, string expectedRole)
     {
         var user = await _userRepository.GetByIdAsync(userId);
         if (user == null || !user.IsActive)
         {
-            return ApiResponse<bool>.FailureResult("User not found or inactive.");
+            return (false, false, "User not found or inactive.");
         }
 
         bool isValid = user.Role.Equals(expectedRole, StringComparison.OrdinalIgnoreCase);
-        return ApiResponse<bool>.SuccessResult(isValid, isValid ? "User role verified." : "Role mismatch.");
+        return (true, isValid, isValid ? "User role verified." : "Role mismatch.");
     }
 }
 

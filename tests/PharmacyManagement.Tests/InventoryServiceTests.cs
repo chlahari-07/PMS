@@ -1,13 +1,21 @@
+using System.Reflection;
+using System.Security.Claims;
 using Common;
 using InventoryService.Controllers;
 using InventoryService.Data;
 using InventoryService.DTOs;
 using InventoryService.Models;
 using InventoryService.Repositories;
+using InventoryService.Security;
 using InventoryService.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,9 +79,9 @@ public class InventoryServiceTests
 
         var emptyAction = await controller.GetAllInventory() as OkObjectResult;
         Assert.That(emptyAction, Is.Not.Null);
-        var emptyResp = emptyAction!.Value as ApiResponse<IEnumerable<InventoryDto>>;
-        Assert.That(emptyResp!.Success, Is.True);
-        Assert.That(emptyResp.Data, Is.Empty);
+        var emptyResp = emptyAction!.Value as IEnumerable<InventoryDto>;
+        Assert.That(emptyResp, Is.Not.Null);
+        Assert.That(emptyResp, Is.Empty);
 
         var supplier = await supRepo.AddAsync(new Supplier
         {
@@ -100,9 +108,9 @@ public class InventoryServiceTests
         });
 
         var populatedAction = await controller.GetAllInventory() as OkObjectResult;
-        var populatedResp = populatedAction!.Value as ApiResponse<IEnumerable<InventoryDto>>;
-        Assert.That(populatedResp!.Data!.Count(), Is.EqualTo(1));
-        var item = populatedResp.Data!.First();
+        var populatedResp = populatedAction!.Value as IEnumerable<InventoryDto>;
+        Assert.That(populatedResp!.Count(), Is.EqualTo(1));
+        var item = populatedResp!.First();
         Assert.That(item.SupplierName, Is.EqualTo("Apex"));
         Assert.That(item.DrugName, Is.EqualTo("Paracetamol"));
         Assert.That(item.PurchasePrice, Is.EqualTo(5.50m));
@@ -166,9 +174,9 @@ public class InventoryServiceTests
 
         Assert.That(createdResult, Is.Not.Null);
         Assert.That(createdResult!.StatusCode, Is.EqualTo(StatusCodes.Status201Created));
-        var payload = createdResult.Value as ApiResponse<InventoryDto>;
-        Assert.That(payload!.Success, Is.True);
-        Assert.That(payload.Data!.SupplyDate, Is.GreaterThan(DateTime.UtcNow.AddMinutes(-5)));
+        var payload = createdResult.Value as InventoryDto;
+        Assert.That(payload, Is.Not.Null);
+        Assert.That(payload!.SupplyDate, Is.GreaterThan(DateTime.UtcNow.AddMinutes(-5)));
 
         var updatedDrug = await drugRepo.GetByIdAsync(drug.DrugId);
         Assert.That(updatedDrug!.Quantity, Is.EqualTo(40));
@@ -200,7 +208,7 @@ public class InventoryServiceTests
             }
         });
 
-        Assert.That(result.Success, Is.False);
+        Assert.That(result.Data, Is.Null);
         var unchanged = await drugRepo.GetByIdAsync(drug.DrugId);
         Assert.That(unchanged!.Quantity, Is.EqualTo(100));
     }
@@ -263,18 +271,17 @@ public class InventoryServiceTests
 
         var actionResult = await controller.GetAllDrugs() as OkObjectResult;
         Assert.That(actionResult, Is.Not.Null);
-        var response = actionResult!.Value as ApiResponse<IEnumerable<DrugDto>>;
+        var response = actionResult!.Value as IEnumerable<DrugDto>;
         Assert.That(response, Is.Not.Null);
-        Assert.That(response!.Success, Is.True);
 
-        var returnedNames = response.Data!.Select(d => d.DrugName).ToList();
+        var returnedNames = response!.Select(d => d.DrugName).ToList();
         Assert.That(returnedNames, Is.EquivalentTo(new[] { "Paracetamol", "Crocin" }));
 
         // Low-stock monitoring endpoint remains independent
         var lowStockResult = await controller.GetLowStockDrugs() as OkObjectResult;
         Assert.That(lowStockResult, Is.Not.Null);
-        var lowStockResponse = lowStockResult!.Value as ApiResponse<IEnumerable<DrugDto>>;
-        var lowStockNames = lowStockResponse!.Data!.Select(d => d.DrugName).ToList();
+        var lowStockResponse = lowStockResult!.Value as IEnumerable<DrugDto>;
+        var lowStockNames = lowStockResponse!.Select(d => d.DrugName).ToList();
         Assert.That(lowStockNames, Is.EquivalentTo(new[] { "Dolo", "Ibuprofen", "Cetirizine" }));
     }
 
@@ -297,7 +304,7 @@ public class InventoryServiceTests
             MinimumStockQuantity = 5,
             IsAvailable = true
         });
-        Assert.That(validCreate.Success, Is.True);
+        Assert.That(validCreate.Data, Is.Not.Null);
         Assert.That(validCreate.Data!.ManufacturingDate.Date, Is.EqualTo(today));
 
         // Quantity == MinimumStockQuantity -> Invalid
@@ -310,7 +317,7 @@ public class InventoryServiceTests
             Quantity = 20,
             MinimumStockQuantity = 20
         });
-        Assert.That(equalQty.Success, Is.False);
+        Assert.That(equalQty.Data, Is.Null);
 
         // Quantity < MinimumStockQuantity -> Invalid
         var lessQty = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -322,7 +329,7 @@ public class InventoryServiceTests
             Quantity = 10,
             MinimumStockQuantity = 20
         });
-        Assert.That(lessQty.Success, Is.False);
+        Assert.That(lessQty.Data, Is.Null);
 
         // Quantity == 0 -> Invalid
         var zeroQty = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -334,7 +341,7 @@ public class InventoryServiceTests
             Quantity = 0,
             MinimumStockQuantity = 5
         });
-        Assert.That(zeroQty.Success, Is.False);
+        Assert.That(zeroQty.Data, Is.Null);
 
         // MinimumStockQuantity < 5 -> Invalid
         var lowMin = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -346,7 +353,7 @@ public class InventoryServiceTests
             Quantity = 10,
             MinimumStockQuantity = 4
         });
-        Assert.That(lowMin.Success, Is.False);
+        Assert.That(lowMin.Data, Is.Null);
 
         // ExpiryDate < today + 30 days -> Invalid
         var nearExpiry = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -358,7 +365,7 @@ public class InventoryServiceTests
             Quantity = 50,
             MinimumStockQuantity = 10
         });
-        Assert.That(nearExpiry.Success, Is.False);
+        Assert.That(nearExpiry.Data, Is.Null);
 
         // ManufacturingDate in the future -> Invalid
         var futureMfg = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -370,7 +377,7 @@ public class InventoryServiceTests
             Quantity = 50,
             MinimumStockQuantity = 10
         });
-        Assert.That(futureMfg.Success, Is.False);
+        Assert.That(futureMfg.Data, Is.Null);
 
         // ManufacturingDate >= ExpiryDate -> Invalid
         var mfgAfterExp = await drugService.CreateDrugAsync(new CreateDrugDto
@@ -382,7 +389,7 @@ public class InventoryServiceTests
             Quantity = 50,
             MinimumStockQuantity = 10
         });
-        Assert.That(mfgAfterExp.Success, Is.False);
+        Assert.That(mfgAfterExp.Data, Is.Null);
 
         // Update drug with invalid values -> Invalid
         var invalidUpdate = await drugService.UpdateDrugAsync(validCreate.Data.DrugId, new UpdateDrugDto
@@ -395,7 +402,7 @@ public class InventoryServiceTests
             MinimumStockQuantity = 5,
             IsAvailable = true
         });
-        Assert.That(invalidUpdate.Success, Is.False);
+        Assert.That(invalidUpdate.Data, Is.Null);
     }
 
     [Test]
@@ -412,7 +419,7 @@ public class InventoryServiceTests
             PhoneNumber = "123456789",
             Address = "100 Main St"
         });
-        Assert.That(invalid9.Success, Is.False);
+        Assert.That(invalid9.Data, Is.Null);
 
         var invalid15 = await supService.CreateSupplierAsync(new CreateSupplierDto
         {
@@ -421,7 +428,7 @@ public class InventoryServiceTests
             PhoneNumber = "123456789012345",
             Address = "100 Main St"
         });
-        Assert.That(invalid15.Success, Is.False);
+        Assert.That(invalid15.Data, Is.Null);
 
         var validTrimmed = await supService.CreateSupplierAsync(new CreateSupplierDto
         {
@@ -430,7 +437,7 @@ public class InventoryServiceTests
             PhoneNumber = "  +1234567890  ",
             Address = "100 Main St"
         });
-        Assert.That(validTrimmed.Success, Is.True);
+        Assert.That(validTrimmed.Data, Is.Not.Null);
         Assert.That(validTrimmed.Data!.PhoneNumber, Is.EqualTo("+1234567890"));
     }
 
@@ -485,7 +492,7 @@ public class InventoryServiceTests
             Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 120 } }
         });
 
-        Assert.That(result.Success, Is.True);
+        Assert.That(result.Data, Is.Not.Null);
         Assert.That(result.Data!.DrugCosts.Single().UnitCost, Is.EqualTo(7m));
         Assert.That(result.Data.DrugCosts.Single().TotalCost, Is.EqualTo(840m)); // 120 * 7 (latest purchase price)
         Assert.That(result.Data.DrugCosts.Single().HasUnknownCost, Is.False);
@@ -544,7 +551,7 @@ public class InventoryServiceTests
         };
 
         var deduct = await drugService.DeductStockAsync(req);
-        Assert.That(deduct.Success, Is.True);
+        Assert.That(deduct.Data, Is.Not.Null);
         Assert.That((await drugRepo.GetByIdAsync(drug.DrugId))!.Quantity, Is.EqualTo(5));
 
         var restore = await drugService.RestoreStockAsync(req);
@@ -590,7 +597,7 @@ public class InventoryServiceTests
                 new() { DrugId = drug2.DrugId, Quantity = 10 }
             }
         });
-        Assert.That(failed.Success, Is.False);
+        Assert.That(failed.Data, Is.Null);
         Assert.That((await drugRepo.GetByIdAsync(create1.Data.DrugId))!.Quantity, Is.EqualTo(20));
 
         // Opening stock deduction marks HasUnknownCost = true and TotalCost = null
@@ -599,7 +606,7 @@ public class InventoryServiceTests
             OrderId = 889,
             Items = new List<DeductStockItemDto> { new() { DrugId = create1.Data.DrugId, Quantity = 5 } }
         });
-        Assert.That(ok.Success, Is.True);
+        Assert.That(ok.Data, Is.Not.Null);
         Assert.That(ok.Data!.DrugCosts.Single().HasUnknownCost, Is.True);
         Assert.That(ok.Data.DrugCosts.Single().TotalCost, Is.Null);
     }
@@ -663,7 +670,7 @@ public class SqlServerConcurrencyTests
                         OrderId = orderId,
                         Items = new List<DeductStockItemDto> { new() { DrugId = drug.DrugId, Quantity = 7 } }
                     });
-                    return res.Success;
+                    return res.Data != null;
                 }
 
                 var deductResults = await Task.WhenAll(RunDeductAsync(1001), RunDeductAsync(1002));
@@ -692,7 +699,7 @@ public class SqlServerConcurrencyTests
                         PurchasePrice = 9m,
                         QuantitySupplied = qty
                     });
-                    return res.Success;
+                    return res.Data != null;
                 }
 
                 var inwardResults = await Task.WhenAll(RunInwardAsync(25), RunInwardAsync(35));
@@ -723,5 +730,95 @@ public class SqlServerConcurrencyTests
                 // Best-effort cleanup
             }
         }
+    }
+
+    private static AuthorizationFilterContext CreateAuthFilterContext(
+        string configuredInternalKey,
+        string? providedInternalKey = null,
+        string? jwtRole = null)
+    {
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [InternalServiceConstants.SecretKeyConfig] = configuredInternalKey
+            })
+            .Build();
+        services.AddSingleton<IConfiguration>(config);
+
+        var httpContext = new DefaultHttpContext
+        {
+            RequestServices = services.BuildServiceProvider()
+        };
+
+        if (providedInternalKey != null)
+        {
+            httpContext.Request.Headers[InternalServiceConstants.HeaderName] = providedInternalKey;
+        }
+
+        if (!string.IsNullOrEmpty(jwtRole))
+        {
+            var identity = new ClaimsIdentity(
+                new[] { new Claim(ClaimTypes.Role, jwtRole) },
+                "TestJwt");
+            httpContext.User = new ClaimsPrincipal(identity);
+        }
+
+        var actionContext = new ActionContext(
+            httpContext,
+            new RouteData(),
+            new ActionDescriptor());
+
+        return new AuthorizationFilterContext(actionContext, new List<IFilterMetadata>());
+    }
+
+    [Test]
+    public void DrugsController_DeductAndRestoreStock_UseInternalOnlyAuth_AndAreHiddenFromSwagger()
+    {
+        var deductMethod = typeof(DrugsController).GetMethod(nameof(DrugsController.DeductStock))!;
+        var restoreMethod = typeof(DrugsController).GetMethod(nameof(DrugsController.RestoreStock))!;
+        var getAllMethod = typeof(DrugsController).GetMethod(nameof(DrugsController.GetAllDrugs))!;
+
+        foreach (var method in new[] { deductMethod, restoreMethod })
+        {
+            Assert.That(method.GetCustomAttribute<InternalOnlyAuthorizeAttribute>(), Is.Not.Null, method.Name);
+            Assert.That(method.GetCustomAttribute<InternalOrAdminAuthorizeAttribute>(), Is.Null, method.Name);
+
+            var explorerAttr = method.GetCustomAttribute<ApiExplorerSettingsAttribute>();
+            Assert.That(explorerAttr, Is.Not.Null, method.Name);
+            Assert.That(explorerAttr!.IgnoreApi, Is.True, method.Name);
+        }
+
+        // Other DrugsController endpoints remain visible in Swagger
+        var getAllExplorer = getAllMethod.GetCustomAttribute<ApiExplorerSettingsAttribute>();
+        Assert.That(getAllExplorer?.IgnoreApi ?? false, Is.False);
+        Assert.That(typeof(DrugsController).GetCustomAttribute<ApiExplorerSettingsAttribute>()?.IgnoreApi ?? false, Is.False);
+    }
+
+    [Test]
+    public async Task InternalOnlyAuthorizeAttribute_RejectsAdminAndDoctorJwt_AllowsValidInternalKey()
+    {
+        var filter = new InternalOnlyAuthorizeAttribute();
+        const string secret = "super-secret-internal-key";
+
+        // Admin JWT -> 403 Forbidden
+        var adminCtx = CreateAuthFilterContext(secret, jwtRole: UserRoles.Admin);
+        await filter.OnAuthorizationAsync(adminCtx);
+        Assert.That((adminCtx.Result as ObjectResult)?.StatusCode, Is.EqualTo(StatusCodes.Status403Forbidden));
+
+        // Doctor JWT -> 403 Forbidden
+        var doctorCtx = CreateAuthFilterContext(secret, jwtRole: UserRoles.Doctor);
+        await filter.OnAuthorizationAsync(doctorCtx);
+        Assert.That((doctorCtx.Result as ObjectResult)?.StatusCode, Is.EqualTo(StatusCodes.Status403Forbidden));
+
+        // No JWT and no internal key -> 401 Unauthorized
+        var anonCtx = CreateAuthFilterContext(secret);
+        await filter.OnAuthorizationAsync(anonCtx);
+        Assert.That((anonCtx.Result as ObjectResult)?.StatusCode, Is.EqualTo(StatusCodes.Status401Unauthorized));
+
+        // Valid X-Internal-Service-Key -> Authorized (Result remains null)
+        var internalCtx = CreateAuthFilterContext(secret, providedInternalKey: secret);
+        await filter.OnAuthorizationAsync(internalCtx);
+        Assert.That(internalCtx.Result, Is.Null);
     }
 }

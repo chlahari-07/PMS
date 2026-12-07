@@ -25,7 +25,7 @@ public class PaymentsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPost("simulate")]
-    [ProducesResponseType(typeof(ApiResponse<PaymentResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PaymentResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -37,17 +37,17 @@ public class PaymentsController : ControllerBase
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<PaymentResponseDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
         var (userId, role) = ExtractCallerIdentity();
         if (!userId.HasValue || userId.Value <= 0)
         {
-            return Unauthorized(ApiResponse<PaymentResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(new { message = "Doctor ID could not be identified from authentication token." });
         }
 
-        var result = await _paymentService.SimulatePaymentAsync(request, userId.Value, role);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _paymentService.SimulatePaymentAsync(request, userId.Value, role);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     /// <summary>
@@ -55,15 +55,15 @@ public class PaymentsController : ControllerBase
     /// </summary>
     [Authorize]
     [HttpGet("order/{orderId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<PaymentResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PaymentResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetPaymentByOrderId(int orderId)
     {
         var (userId, role) = ExtractCallerIdentity();
-        var result = await _paymentService.GetPaymentByOrderIdAsync(orderId, userId, role);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _paymentService.GetPaymentByOrderIdAsync(orderId, userId, role);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     /// <summary>
@@ -71,7 +71,7 @@ public class PaymentsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpGet("my-payments")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<PaymentResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<PaymentResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetMyPayments()
@@ -79,11 +79,11 @@ public class PaymentsController : ControllerBase
         var (userId, _) = ExtractCallerIdentity();
         if (!userId.HasValue || userId.Value <= 0)
         {
-            return Unauthorized(ApiResponse<IEnumerable<PaymentResponseDto>>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _paymentService.GetMyPaymentsAsync(userId.Value);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _paymentService.GetMyPaymentsAsync(userId.Value);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     /// <summary>
@@ -95,8 +95,8 @@ public class PaymentsController : ControllerBase
     [HttpGet("internal")]
     public async Task<IActionResult> GetAllPaymentsInternal()
     {
-        var result = await _paymentService.GetAllPaymentsAsync();
-        return StatusCode(result.StatusCode, result.Response);
+        var payments = await _paymentService.GetAllPaymentsAsync();
+        return Ok(payments);
     }
 
     /// <summary>
@@ -108,8 +108,8 @@ public class PaymentsController : ControllerBase
     [HttpPost("internal/order/{orderId:int}/cancel")]
     public async Task<IActionResult> CancelOrderPaymentsInternal(int orderId)
     {
-        var result = await _paymentService.CancelPaymentsForOrderInternalAsync(orderId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (success, statusCode, errorMessage) = await _paymentService.CancelPaymentsForOrderInternalAsync(orderId);
+        return success ? Ok(true) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     private (int? UserId, string? Role) ExtractCallerIdentity()

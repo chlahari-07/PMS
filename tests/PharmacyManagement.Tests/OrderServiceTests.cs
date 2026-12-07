@@ -67,39 +67,39 @@ public class OrderServiceTests
         // Add 3 units -> cart created, no placed order visible, no stock deducted
         var add1 = await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 3 });
         Assert.That(add1.StatusCode, Is.EqualTo(200));
-        Assert.That(add1.Response.Data!.Items.Count, Is.EqualTo(1));
-        Assert.That(add1.Response.Data.TotalAmount, Is.EqualTo(30.00m));
-        Assert.That((await service.GetMyOrdersAsync(2)).Data, Is.Empty);
-        Assert.That((await service.GetAllOrdersAsync()).Data, Is.Empty);
-        Assert.That((await service.GetOrderByIdAsync(add1.Response.Data.CartId)).Success, Is.False);
-        Assert.That((await service.ValidateOrderAsync(add1.Response.Data.CartId)).Success, Is.False);
-        Assert.That((await service.CancelOrderAsync(add1.Response.Data.CartId, 2)).StatusCode, Is.EqualTo(404));
+        Assert.That(add1.Data!.Items.Count, Is.EqualTo(1));
+        Assert.That(add1.Data.TotalAmount, Is.EqualTo(30.00m));
+        Assert.That(await service.GetMyOrdersAsync(2), Is.Empty);
+        Assert.That(await service.GetAllOrdersAsync(), Is.Empty);
+        Assert.That(await service.GetOrderByIdAsync(add1.Data.CartId), Is.Null);
+        Assert.That(await service.ValidateOrderAsync(add1.Data.CartId), Is.Null);
+        Assert.That((await service.CancelOrderAsync(add1.Data.CartId, 2)).StatusCode, Is.EqualTo(404));
         inventoryClient.Verify(c => c.DeductStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Never);
 
         // Add 4 more units of same DrugId -> merged to 7 (no duplicate item)
         var add2 = await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 4 });
         Assert.That(add2.StatusCode, Is.EqualTo(200));
-        Assert.That(add2.Response.Data!.Items.Count, Is.EqualTo(1));
-        Assert.That(add2.Response.Data.Items[0].Quantity, Is.EqualTo(7));
-        Assert.That(add2.Response.Data.TotalAmount, Is.EqualTo(70.00m));
+        Assert.That(add2.Data!.Items.Count, Is.EqualTo(1));
+        Assert.That(add2.Data.Items[0].Quantity, Is.EqualTo(7));
+        Assert.That(add2.Data.TotalAmount, Is.EqualTo(70.00m));
 
         // Exceeding stock (7 + 5 = 12 > 10) -> rejected
         var tooMuch = await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 5 });
-        Assert.That(tooMuch.Response.Success, Is.False);
+        Assert.That(tooMuch.Data, Is.Null);
         Assert.That(tooMuch.StatusCode, Is.EqualTo(400));
 
         // Remove item
-        var itemId = add2.Response.Data.Items[0].CartItemId;
+        var itemId = add2.Data.Items[0].CartItemId;
         var removed = await service.RemoveCartItemAsync(2, itemId);
         Assert.That(removed.StatusCode, Is.EqualTo(200));
-        Assert.That(removed.Response.Data!.Items, Is.Empty);
-        Assert.That(removed.Response.Data.TotalAmount, Is.EqualTo(0m));
+        Assert.That(removed.Data!.Items, Is.Empty);
+        Assert.That(removed.Data.TotalAmount, Is.EqualTo(0m));
 
         // Add again and clear cart
         await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 2 });
         var cleared = await service.ClearCartAsync(2);
         Assert.That(cleared.StatusCode, Is.EqualTo(200));
-        Assert.That(cleared.Response.Data!.Items, Is.Empty);
+        Assert.That(cleared.Data!.Items, Is.Empty);
     }
 
     [Test]
@@ -141,16 +141,16 @@ public class OrderServiceTests
         var checkout = await service.CheckoutAsync(2);
 
         Assert.That(checkout.StatusCode, Is.EqualTo(201));
-        Assert.That(checkout.Response.Success, Is.True);
-        Assert.That(checkout.Response.Data!.OrderStatus, Is.EqualTo(OrderStatuses.Pending));
-        Assert.That(checkout.Response.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Pending));
-        Assert.That(checkout.Response.Data.TotalAmount, Is.EqualTo(50.00m));
-        Assert.That(checkout.Response.Data.OrderItems[0].UnitCost, Is.EqualTo(6.00m));
-        Assert.That(checkout.Response.Data.OrderItems[0].TotalCost, Is.EqualTo(24.00m));
+        Assert.That(checkout.Data, Is.Not.Null);
+        Assert.That(checkout.Data!.OrderStatus, Is.EqualTo(OrderStatuses.Pending));
+        Assert.That(checkout.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Pending));
+        Assert.That(checkout.Data.TotalAmount, Is.EqualTo(50.00m));
+        Assert.That(checkout.Data.OrderItems[0].UnitCost, Is.EqualTo(6.00m));
+        Assert.That(checkout.Data.OrderItems[0].TotalCost, Is.EqualTo(24.00m));
 
         // Cart is cleared after checkout
         var cartAfter = await service.GetCartAsync(2);
-        Assert.That(cartAfter.Response.Data!.Items, Is.Empty);
+        Assert.That(cartAfter.Data!.Items, Is.Empty);
         inventoryClient.Verify(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -188,7 +188,7 @@ public class OrderServiceTests
         var service = new OrderServiceClass(repo, inventoryClient.Object, paymentClient.Object, NullLogger<OrderServiceClass>.Instance);
         await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 2 });
         var checkout = await service.CheckoutAsync(2);
-        var orderId = checkout.Response.Data!.OrderId;
+        var orderId = checkout.Data!.OrderId;
 
         // Wrong doctor -> 403
         var wrongDoctor = await service.CancelOrderAsync(orderId, doctorId: 99);
@@ -197,8 +197,8 @@ public class OrderServiceTests
         // Valid cancel -> 200, OrderStatus=Cancelled, PaymentStatus=Cancelled, stock restored once
         var firstCancel = await service.CancelOrderAsync(orderId, doctorId: 2);
         Assert.That(firstCancel.StatusCode, Is.EqualTo(200));
-        Assert.That(firstCancel.Response.Data!.OrderStatus, Is.EqualTo(OrderStatuses.Cancelled));
-        Assert.That(firstCancel.Response.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Cancelled));
+        Assert.That(firstCancel.Data!.OrderStatus, Is.EqualTo(OrderStatuses.Cancelled));
+        Assert.That(firstCancel.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Cancelled));
         paymentClient.Verify(p => p.CancelOrderPaymentsAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
 
         // Duplicate cancel -> 409 without restoring stock again
@@ -209,11 +209,11 @@ public class OrderServiceTests
         // Late payment confirmation on cancelled order -> 409 with WasCancelled = true
         var lateConfirm = await service.ConfirmPaymentAsync(orderId, "SIM-TXN-LATE");
         Assert.That(lateConfirm.StatusCode, Is.EqualTo(409));
-        Assert.That(lateConfirm.Response.Data!.WasCancelled, Is.True);
+        Assert.That(lateConfirm.Data!.WasCancelled, Is.True);
 
         // Verified order cannot be cancelled
         await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 1 });
-        var order2 = (await service.CheckoutAsync(2)).Response.Data!;
+        var order2 = (await service.CheckoutAsync(2)).Data!;
         var confirmed = await service.ConfirmPaymentAsync(order2.OrderId, "SIM-TXN-OK");
         Assert.That(confirmed.StatusCode, Is.EqualTo(200));
 
@@ -255,12 +255,12 @@ public class OrderServiceTests
         await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 2 });
         var created = await service.CheckoutAsync(2);
 
-        var cancel = await service.CancelOrderAsync(created.Response.Data!.OrderId, doctorId: 2);
-        Assert.That(cancel.Response.Success, Is.False);
+        var cancel = await service.CancelOrderAsync(created.Data!.OrderId, doctorId: 2);
+        Assert.That(cancel.Data, Is.Null);
         Assert.That(cancel.StatusCode, Is.EqualTo(503));
 
-        var orderInDb = await service.GetOrderByIdAsync(created.Response.Data.OrderId);
-        Assert.That(orderInDb.Data!.OrderStatus, Is.EqualTo(OrderStatuses.Pending));
+        var orderInDb = await service.GetOrderByIdAsync(created.Data.OrderId);
+        Assert.That(orderInDb!.OrderStatus, Is.EqualTo(OrderStatuses.Pending));
     }
 
     [Test]
@@ -361,7 +361,7 @@ public class OrderServiceTests
 
         var pickup = await orderService.MarkOrderAsPickedUpAsync(created.OrderId);
         Assert.That(pickup.StatusCode, Is.EqualTo(200));
-        Assert.That(pickup.Response.Data!.OrderStatus, Is.EqualTo(OrderStatuses.PickedUp));
+        Assert.That(pickup.Data!.OrderStatus, Is.EqualTo(OrderStatuses.PickedUp));
     }
 
     [Test]
@@ -399,30 +399,30 @@ public class OrderServiceTests
 
         await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 2 }); // 2 * 10 = 20
         var cartResult = await service.AddToCartAsync(2, new AddToCartDto { DrugId = 2, Quantity = 1 }); // 1 * 15 = 15 -> total 35
-        var item1Id = cartResult.Response.Data!.Items.Single(i => i.DrugId == 1).CartItemId;
+        var item1Id = cartResult.Data!.Items.Single(i => i.DrugId == 1).CartItemId;
 
         // Invalid quantity <= 0 -> 400
         var invalidQty = await service.UpdateCartItemAsync(2, item1Id, new UpdateCartItemDto { Quantity = 0 });
         Assert.That(invalidQty.StatusCode, Is.EqualTo(400));
-        Assert.That(invalidQty.Response.Success, Is.False);
+        Assert.That(invalidQty.Data, Is.Null);
 
         // Non-existent item -> 404
         var notFound = await service.UpdateCartItemAsync(2, 99999, new UpdateCartItemDto { Quantity = 5 });
         Assert.That(notFound.StatusCode, Is.EqualTo(404));
-        Assert.That(notFound.Response.Success, Is.False);
+        Assert.That(notFound.Data, Is.Null);
 
         // Wrong doctor -> 403 Forbidden
         var forbidden = await service.UpdateCartItemAsync(99, item1Id, new UpdateCartItemDto { Quantity = 5 });
         Assert.That(forbidden.StatusCode, Is.EqualTo(403));
-        Assert.That(forbidden.Response.Success, Is.False);
+        Assert.That(forbidden.Data, Is.Null);
 
         // Valid update -> 200 OK, only specified item quantity updated, total recalculated from existing unit price
         var updated = await service.UpdateCartItemAsync(2, item1Id, new UpdateCartItemDto { Quantity = 4 });
         Assert.That(updated.StatusCode, Is.EqualTo(200));
-        Assert.That(updated.Response.Success, Is.True);
-        Assert.That(updated.Response.Data!.Items.Single(i => i.CartItemId == item1Id).Quantity, Is.EqualTo(4));
-        Assert.That(updated.Response.Data.Items.Single(i => i.DrugId == 2).Quantity, Is.EqualTo(1));
-        Assert.That(updated.Response.Data.TotalAmount, Is.EqualTo(55.00m)); // (4 * 10) + (1 * 15)
+        Assert.That(updated.Data, Is.Not.Null);
+        Assert.That(updated.Data!.Items.Single(i => i.CartItemId == item1Id).Quantity, Is.EqualTo(4));
+        Assert.That(updated.Data.Items.Single(i => i.DrugId == 2).Quantity, Is.EqualTo(1));
+        Assert.That(updated.Data.TotalAmount, Is.EqualTo(55.00m)); // (4 * 10) + (1 * 15)
 
         // Controller unauthenticated -> 401
         var controller = new OrdersController(service)
@@ -446,8 +446,8 @@ public class OrderServiceTests
         };
         var okRes = await controller.UpdateCartItem(item1Id, new UpdateCartItemDto { Quantity = 3 }) as ObjectResult;
         Assert.That(okRes?.StatusCode, Is.EqualTo(200));
-        var okBody = okRes!.Value as ApiResponse<CartResponseDto>;
-        Assert.That(okBody!.Data!.TotalAmount, Is.EqualTo(45.00m)); // (3 * 10) + (1 * 15)
+        var okBody = okRes!.Value as CartResponseDto;
+        Assert.That(okBody!.TotalAmount, Is.EqualTo(45.00m)); // (3 * 10) + (1 * 15)
     }
 
     private static AuthorizationFilterContext CreateAuthContext(

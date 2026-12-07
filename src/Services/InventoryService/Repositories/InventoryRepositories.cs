@@ -39,7 +39,7 @@ public class DrugRepository : IDrugRepository
         return await _context.Drugs
             .AsNoTracking()
             .Where(d => d.ExpiryDate >= today && d.Quantity > d.MinimumStockQuantity)
-            .OrderBy(d => d.DrugName)
+            .OrderBy(d => d.DrugId)
             .ToListAsync();
     }
 

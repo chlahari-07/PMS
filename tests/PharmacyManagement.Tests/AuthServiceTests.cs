@@ -60,11 +60,11 @@ public class AuthServiceTests
         var reg = await authService.RegisterAsync(new RegisterDto
         {
             Name = "JaneDoe",
-            Email = "Jane.Doe@Pharmacy.com",
+            Email = "Jane.Doe@Gmail.com",
             PhoneNumber = " +1555000111 ",
             Password = "Password@123"
         });
-        Assert.That(reg.Success, Is.True);
+        Assert.That(reg.Data, Is.Not.Null);
         Assert.That(reg.Data!.Role, Is.EqualTo(UserRoles.Doctor));
         Assert.That(reg.Data.Token, Is.Not.Empty);
 
@@ -72,19 +72,19 @@ public class AuthServiceTests
         var dup = await authService.RegisterAsync(new RegisterDto
         {
             Name = "Jane",
-            Email = "jane.doe@pharmacy.com",
+            Email = "jane.doe@gmail.com",
             PhoneNumber = "+1555000111",
             Password = "Password@123"
         });
-        Assert.That(dup.Success, Is.False);
+        Assert.That(dup.Data, Is.Null);
 
         // Login as Doctor without specifying role
         var doctorLogin = await authService.LoginAsync(new LoginDto
         {
-            Email = "jane.doe@pharmacy.com",
+            Email = "jane.doe@gmail.com",
             Password = "Password@123"
         });
-        Assert.That(doctorLogin.Success, Is.True);
+        Assert.That(doctorLogin.Data, Is.Not.Null);
         Assert.That(doctorLogin.Data!.Role, Is.EqualTo(UserRoles.Doctor));
         Assert.That(doctorLogin.Data.Token, Is.Not.Empty);
 
@@ -99,7 +99,7 @@ public class AuthServiceTests
             Email = "admin@pharmacy.com",
             Password = "Admin@123"
         });
-        Assert.That(adminLogin.Success, Is.True);
+        Assert.That(adminLogin.Data, Is.Not.Null);
         Assert.That(adminLogin.Data!.Role, Is.EqualTo(UserRoles.Admin));
         var adminJwt = handler.ReadJwtToken(adminLogin.Data.Token);
         var adminRoleClaim = adminJwt.Claims.FirstOrDefault(c => c.Type == ClaimTypes.Role || c.Type == "role")?.Value;
@@ -111,7 +111,7 @@ public class AuthServiceTests
             Email = "admin@pharmacy.com",
             Password = "WrongPassword"
         });
-        Assert.That(badPassword.Success, Is.False);
+        Assert.That(badPassword.Data, Is.Null);
 
         // Non-existing email
         var missingUser = await authService.LoginAsync(new LoginDto
@@ -119,7 +119,7 @@ public class AuthServiceTests
             Email = "nobody@pharmacy.com",
             Password = "Password@123"
         });
-        Assert.That(missingUser.Success, Is.False);
+        Assert.That(missingUser.Data, Is.Null);
     }
 
     [Test]
@@ -128,10 +128,10 @@ public class AuthServiceTests
         static bool IsValid(RegisterDto dto) =>
             Validator.TryValidateObject(dto, new ValidationContext(dto), new List<ValidationResult>(), validateAllProperties: true);
 
-        // Valid cases across all 4 permitted email domains and valid names/phones
+        // Valid cases across all 3 permitted email domains and valid names/phones
         Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.True);
         Assert.That(IsValid(new RegisterDto { Name = "Chikoti", Email = "doctor@OUTLOOK.COM", PhoneNumber = "+123456789", Password = "Password@123" }), Is.True);
-        Assert.That(IsValid(new RegisterDto { Name = "AdminUser", Email = "admin@pharmacy.com", PhoneNumber = "  +1234567890123  ", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "AdminUser", Email = "admin@gmail.com", PhoneNumber = "  +1234567890123  ", Password = "Password@123" }), Is.True);
         Assert.That(IsValid(new RegisterDto { Name = "TestUser", Email = "user@yahoo.com", PhoneNumber = "12345678901234", Password = "Password@123" }), Is.True);
 
         // Invalid names
@@ -198,13 +198,12 @@ public class AuthServiceTests
 
         var adminOk = await adminController.GetProfile() as OkObjectResult;
         Assert.That(adminOk, Is.Not.Null);
-        var adminPayload = adminOk!.Value as ApiResponse<UserDto>;
+        var adminPayload = adminOk!.Value as UserDto;
         Assert.That(adminPayload, Is.Not.Null);
-        Assert.That(adminPayload!.Success, Is.True);
-        Assert.That(adminPayload.Data!.UserId, Is.EqualTo(admin.UserId));
-        Assert.That(adminPayload.Data.Email, Is.EqualTo(admin.Email));
-        Assert.That(adminPayload.Data.PhoneNumber, Is.EqualTo(admin.PhoneNumber));
-        Assert.That(adminPayload.Data.Role, Is.EqualTo(UserRoles.Admin));
+        Assert.That(adminPayload!.UserId, Is.EqualTo(admin.UserId));
+        Assert.That(adminPayload.Email, Is.EqualTo(admin.Email));
+        Assert.That(adminPayload.PhoneNumber, Is.EqualTo(admin.PhoneNumber));
+        Assert.That(adminPayload.Role, Is.EqualTo(UserRoles.Admin));
 
         var doctorController = new AuthController(authService)
         {
@@ -223,12 +222,11 @@ public class AuthServiceTests
 
         var doctorOk = await doctorController.GetProfile() as OkObjectResult;
         Assert.That(doctorOk, Is.Not.Null);
-        var doctorPayload = doctorOk!.Value as ApiResponse<UserDto>;
+        var doctorPayload = doctorOk!.Value as UserDto;
         Assert.That(doctorPayload, Is.Not.Null);
-        Assert.That(doctorPayload!.Success, Is.True);
-        Assert.That(doctorPayload.Data!.UserId, Is.EqualTo(doctor.UserId));
-        Assert.That(doctorPayload.Data.Email, Is.EqualTo(doctor.Email));
-        Assert.That(doctorPayload.Data.Role, Is.EqualTo(UserRoles.Doctor));
+        Assert.That(doctorPayload!.UserId, Is.EqualTo(doctor.UserId));
+        Assert.That(doctorPayload.Email, Is.EqualTo(doctor.Email));
+        Assert.That(doctorPayload.Role, Is.EqualTo(UserRoles.Doctor));
 
         // Missing claims -> 401 Unauthorized
         var anonController = new AuthController(authService)

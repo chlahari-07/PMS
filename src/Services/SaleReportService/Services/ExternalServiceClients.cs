@@ -61,16 +61,16 @@ public class OrderDataClient : IOrderDataClient
                     $"OrderService returned HTTP {(int)response.StatusCode} while retrieving orders.");
             }
 
-            var ordersResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<InterServiceOrderDetailsDto>>>(cancellationToken: cancellationToken);
-            if (ordersResult == null || !ordersResult.Success || ordersResult.Data == null)
+            var orders = await response.Content.ReadFromJsonAsync<List<InterServiceOrderDetailsDto>>(cancellationToken: cancellationToken);
+            if (orders == null)
             {
                 return new ExternalDataResult<List<InterServiceOrderDetailsDto>>(
                     false,
                     null,
-                    ordersResult?.Message ?? "OrderService returned an invalid response.");
+                    "OrderService returned an invalid response.");
             }
 
-            return new ExternalDataResult<List<InterServiceOrderDetailsDto>>(true, ordersResult.Data, null);
+            return new ExternalDataResult<List<InterServiceOrderDetailsDto>>(true, orders, null);
         }
         catch (Exception ex)
         {
@@ -119,16 +119,16 @@ public class InventoryDataClient : IInventoryDataClient
                     $"InventoryService returned HTTP {(int)response.StatusCode} while retrieving purchase cost records.");
             }
 
-            var inventoryResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<InterServiceInventoryDto>>>(cancellationToken: cancellationToken);
-            if (inventoryResult == null || !inventoryResult.Success || inventoryResult.Data == null)
+            var inventory = await response.Content.ReadFromJsonAsync<List<InterServiceInventoryDto>>(cancellationToken: cancellationToken);
+            if (inventory == null)
             {
                 return new ExternalDataResult<List<InterServiceInventoryDto>>(
                     false,
                     null,
-                    inventoryResult?.Message ?? "InventoryService returned an invalid response.");
+                    "InventoryService returned an invalid response.");
             }
 
-            return new ExternalDataResult<List<InterServiceInventoryDto>>(true, inventoryResult.Data, null);
+            return new ExternalDataResult<List<InterServiceInventoryDto>>(true, inventory, null);
         }
         catch (Exception ex)
         {
@@ -177,16 +177,16 @@ public class PaymentDataClient : IPaymentDataClient
                     $"PaymentService returned HTTP {(int)response.StatusCode} while retrieving payment records.");
             }
 
-            var paymentsResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<InterServicePaymentDto>>>(cancellationToken: cancellationToken);
-            if (paymentsResult == null || !paymentsResult.Success || paymentsResult.Data == null)
+            var payments = await response.Content.ReadFromJsonAsync<List<InterServicePaymentDto>>(cancellationToken: cancellationToken);
+            if (payments == null)
             {
                 return new ExternalDataResult<List<InterServicePaymentDto>>(
                     false,
                     null,
-                    paymentsResult?.Message ?? "PaymentService returned an invalid response.");
+                    "PaymentService returned an invalid response.");
             }
 
-            return new ExternalDataResult<List<InterServicePaymentDto>>(true, paymentsResult.Data, null);
+            return new ExternalDataResult<List<InterServicePaymentDto>>(true, payments, null);
         }
         catch (Exception ex)
         {

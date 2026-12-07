@@ -9,15 +9,13 @@ using PaymentService.Repositories;
 
 namespace PaymentService.Services;
 
-public record PaymentOperationResult<T>(ApiResponse<T> Response, int StatusCode);
-
 public interface IPaymentService
 {
-    Task<PaymentOperationResult<PaymentResponseDto>> SimulatePaymentAsync(SimulatePaymentRequest request, int callerUserId, string? callerRole);
-    Task<PaymentOperationResult<PaymentResponseDto>> GetPaymentByOrderIdAsync(int orderId, int? callerUserId = null, string? callerRole = null);
-    Task<PaymentOperationResult<IEnumerable<PaymentResponseDto>>> GetMyPaymentsAsync(int doctorId);
-    Task<PaymentOperationResult<IEnumerable<PaymentResponseDto>>> GetAllPaymentsAsync();
-    Task<PaymentOperationResult<bool>> CancelPaymentsForOrderInternalAsync(int orderId);
+    Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> SimulatePaymentAsync(SimulatePaymentRequest request, int callerUserId, string? callerRole);
+    Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> GetPaymentByOrderIdAsync(int orderId, int? callerUserId = null, string? callerRole = null);
+    Task<(IEnumerable<PaymentResponseDto>? Data, int StatusCode, string? ErrorMessage)> GetMyPaymentsAsync(int doctorId);
+    Task<IEnumerable<PaymentResponseDto>> GetAllPaymentsAsync();
+    Task<(bool Success, int StatusCode, string? ErrorMessage)> CancelPaymentsForOrderInternalAsync(int orderId);
 }
 
 public class PaymentServiceClass : IPaymentService
@@ -40,7 +38,7 @@ public class PaymentServiceClass : IPaymentService
         _logger = logger;
     }
 
-    public async Task<PaymentOperationResult<PaymentResponseDto>> SimulatePaymentAsync(
+    public async Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> SimulatePaymentAsync(
         SimulatePaymentRequest request,
         int callerUserId,
         string? callerRole)
@@ -147,11 +145,7 @@ public class PaymentServiceClass : IPaymentService
                         request.OrderId, failSync.ErrorMessage);
                 }
 
-                return new PaymentOperationResult<PaymentResponseDto>(
-                    ApiResponse<PaymentResponseDto>.SuccessResult(
-                        MapToDto(failedPayment),
-                        "Payment simulation failed. Order remains Pending and eligible for retry."),
-                    200);
+                return (MapToDto(failedPayment), 200, null);
             }
 
             // 4. Handle Success outcome: persist Pending -> confirm with OrderService -> update to Successful
@@ -194,11 +188,7 @@ public class PaymentServiceClass : IPaymentService
             payment.PaymentDate = DateTime.UtcNow;
             await _paymentRepository.UpdateAsync(payment);
 
-            return new PaymentOperationResult<PaymentResponseDto>(
-                ApiResponse<PaymentResponseDto>.SuccessResult(
-                    MapToDto(payment),
-                    "Payment succeeded and order verified."),
-                200);
+            return (MapToDto(payment), 200, null);
         }
         finally
         {
@@ -206,7 +196,7 @@ public class PaymentServiceClass : IPaymentService
         }
     }
 
-    public async Task<PaymentOperationResult<PaymentResponseDto>> GetPaymentByOrderIdAsync(
+    public async Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> GetPaymentByOrderIdAsync(
         int orderId,
         int? callerUserId = null,
         string? callerRole = null)
@@ -240,39 +230,30 @@ public class PaymentServiceClass : IPaymentService
             return Failure<PaymentResponseDto>(404, $"No payment record found for Order ID {orderId}.");
         }
 
-        return new PaymentOperationResult<PaymentResponseDto>(
-            ApiResponse<PaymentResponseDto>.SuccessResult(MapToDto(payment)),
-            200);
+        return (MapToDto(payment), 200, null);
     }
 
-    public async Task<PaymentOperationResult<IEnumerable<PaymentResponseDto>>> GetMyPaymentsAsync(int doctorId)
+    public async Task<(IEnumerable<PaymentResponseDto>? Data, int StatusCode, string? ErrorMessage)> GetMyPaymentsAsync(int doctorId)
     {
         var ordersResult = await _orderServiceClient.GetOrderIdsForDoctorAsync(doctorId);
         if (!ordersResult.IsSuccess)
         {
-            return new PaymentOperationResult<IEnumerable<PaymentResponseDto>>(
-                ApiResponse<IEnumerable<PaymentResponseDto>>.FailureResult(
-                    ordersResult.ErrorMessage ?? "Unable to retrieve doctor orders from OrderService."),
-                ordersResult.IsServiceUnavailable ? 503 : 400);
+            return (null,
+                ordersResult.IsServiceUnavailable ? 503 : 400,
+                ordersResult.ErrorMessage ?? "Unable to retrieve doctor orders from OrderService.");
         }
 
         var payments = await _paymentRepository.GetByOrderIdsAsync(ordersResult.OrderIds);
-        var dtos = payments.Select(MapToDto);
-        return new PaymentOperationResult<IEnumerable<PaymentResponseDto>>(
-            ApiResponse<IEnumerable<PaymentResponseDto>>.SuccessResult(dtos, "Doctor payment history retrieved successfully."),
-            200);
+        return (payments.Select(MapToDto), 200, null);
     }
 
-    public async Task<PaymentOperationResult<IEnumerable<PaymentResponseDto>>> GetAllPaymentsAsync()
+    public async Task<IEnumerable<PaymentResponseDto>> GetAllPaymentsAsync()
     {
         var payments = await _paymentRepository.GetAllAsync();
-        var dtos = payments.Select(MapToDto);
-        return new PaymentOperationResult<IEnumerable<PaymentResponseDto>>(
-            ApiResponse<IEnumerable<PaymentResponseDto>>.SuccessResult(dtos, "All payments retrieved successfully."),
-            200);
+        return payments.Select(MapToDto);
     }
 
-    public async Task<PaymentOperationResult<bool>> CancelPaymentsForOrderInternalAsync(int orderId)
+    public async Task<(bool Success, int StatusCode, string? ErrorMessage)> CancelPaymentsForOrderInternalAsync(int orderId)
     {
         var orderLock = _orderPaymentLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
@@ -281,16 +262,12 @@ public class PaymentServiceClass : IPaymentService
             var payment = await _paymentRepository.GetByOrderIdAsync(orderId);
             if (payment == null)
             {
-                return new PaymentOperationResult<bool>(
-                    ApiResponse<bool>.SuccessResult(true, "No payment record exists for this order."),
-                    200);
+                return (true, 200, null);
             }
 
             if (string.Equals(payment.PaymentStatus, PaymentStatuses.Successful, StringComparison.OrdinalIgnoreCase))
             {
-                return new PaymentOperationResult<bool>(
-                    ApiResponse<bool>.FailureResult($"Payment for Order {orderId} has already succeeded and cannot be cancelled."),
-                    409);
+                return (false, 409, $"Payment for Order {orderId} has already succeeded and cannot be cancelled.");
             }
 
             if (!string.Equals(payment.PaymentStatus, PaymentStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
@@ -300,9 +277,7 @@ public class PaymentServiceClass : IPaymentService
                 await _paymentRepository.UpdateAsync(payment);
             }
 
-            return new PaymentOperationResult<bool>(
-                ApiResponse<bool>.SuccessResult(true, "Payment status updated to Cancelled."),
-                200);
+            return (true, 200, null);
         }
         finally
         {
@@ -368,8 +343,8 @@ public class PaymentServiceClass : IPaymentService
         return false;
     }
 
-    private static PaymentOperationResult<T> Failure<T>(int statusCode, string message) =>
-        new(ApiResponse<T>.FailureResult(message), statusCode);
+    private static (T? Data, int StatusCode, string? ErrorMessage) Failure<T>(int statusCode, string message) =>
+        (default, statusCode, message);
 
     private static PaymentResponseDto MapToDto(Payment payment) => new()
     {

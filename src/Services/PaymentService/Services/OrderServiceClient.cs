@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Common;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -76,13 +77,13 @@ public class OrderServiceClient : IOrderServiceClient
                     $"OrderService returned HTTP {(int)response.StatusCode} while retrieving order {orderId}.");
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<OrderValidationResultDto>>(cancellationToken: cancellationToken);
-            if (apiResult?.Success != true || apiResult.Data == null)
+            var order = await response.Content.ReadFromJsonAsync<OrderValidationResultDto>(cancellationToken: cancellationToken);
+            if (order == null)
             {
-                return new OrderLookupResult(false, true, false, null, apiResult?.Message ?? $"Order {orderId} was not found.");
+                return new OrderLookupResult(false, true, false, null, $"Order {orderId} was not found.");
             }
 
-            return new OrderLookupResult(true, false, false, apiResult.Data, null);
+            return new OrderLookupResult(true, false, false, order, null);
         }
         catch (Exception ex)
         {
@@ -102,14 +103,14 @@ public class OrderServiceClient : IOrderServiceClient
                     $"OrderService returned HTTP {(int)response.StatusCode} while retrieving doctor orders.");
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<List<OrderValidationResultDto>>>(cancellationToken: cancellationToken);
-            if (apiResult?.Success != true || apiResult.Data == null)
+            var orders = await response.Content.ReadFromJsonAsync<List<OrderValidationResultDto>>(cancellationToken: cancellationToken);
+            if (orders == null)
             {
                 return new DoctorOrderIdsResult(false, true, new List<int>(),
-                    apiResult?.Message ?? "OrderService returned an invalid order list.");
+                    "OrderService returned an invalid order list.");
             }
 
-            var orderIds = apiResult.Data
+            var orderIds = orders
                 .Where(o => o.DoctorID == doctorId)
                 .Select(o => o.OrderId)
                 .Distinct()
@@ -172,9 +173,20 @@ public class OrderServiceClient : IOrderServiceClient
 
         try
         {
-            var errResult = await response.Content.ReadFromJsonAsync<ApiResponse<OrderPaymentSyncResultDto>>(cancellationToken: cancellationToken);
-            parsedMessage = errResult?.Message;
-            wasCancelled = errResult?.Data?.WasCancelled == true;
+            var rawJson = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!string.IsNullOrWhiteSpace(rawJson))
+            {
+                using var doc = JsonDocument.Parse(rawJson);
+                if (doc.RootElement.TryGetProperty("message", out var msgProp))
+                {
+                    parsedMessage = msgProp.GetString();
+                }
+                if (doc.RootElement.TryGetProperty("wasCancelled", out var cancelledProp) &&
+                    cancelledProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    wasCancelled = cancelledProp.GetBoolean();
+                }
+            }
         }
         catch
         {

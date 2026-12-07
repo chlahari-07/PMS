@@ -61,11 +61,11 @@ public class InventoryServiceClient : IInventoryServiceClient
                 return new InterServiceDeductStockResult { Success = false };
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<InterServiceDeductStockData>>(cancellationToken: cancellationToken);
+            var deductData = await response.Content.ReadFromJsonAsync<InterServiceDeductStockData>(cancellationToken: cancellationToken);
             return new InterServiceDeductStockResult
             {
-                Success = apiResult?.Success == true,
-                DrugCosts = apiResult?.Data?.DrugCosts ?? new List<InterServiceDeductedDrugCost>()
+                Success = deductData != null,
+                DrugCosts = deductData?.DrugCosts ?? new List<InterServiceDeductedDrugCost>()
             };
         }
         catch (Exception ex)
@@ -89,8 +89,7 @@ public class InventoryServiceClient : IInventoryServiceClient
                 return false;
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<bool>>(cancellationToken: cancellationToken);
-            return apiResult?.Success == true;
+            return true;
         }
         catch (Exception ex)
         {
@@ -111,8 +110,7 @@ public class InventoryServiceClient : IInventoryServiceClient
                 return null;
             }
 
-            var apiResult = await response.Content.ReadFromJsonAsync<ApiResponse<DrugValidationDto>>(cancellationToken: cancellationToken);
-            return apiResult?.Data;
+            return await response.Content.ReadFromJsonAsync<DrugValidationDto>(cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {

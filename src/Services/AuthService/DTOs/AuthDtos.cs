@@ -13,7 +13,7 @@ public class RegisterDto
     [Required(ErrorMessage = "Email is required.")]
     [EmailAddress(ErrorMessage = "Invalid email format.")]
     [StringLength(150)]
-    [RegularExpression(@"^(?i)[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|pharmacy\.com|yahoo\.com)$", ErrorMessage = "Email must be a valid address from gmail.com, outlook.com, pharmacy.com, or yahoo.com.")]
+    [RegularExpression(@"^(?i)[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|yahoo\.com)$", ErrorMessage = "Email must be a valid address from gmail.com, outlook.com or yahoo.com.")]
     public string Email { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Phone number is required.")]

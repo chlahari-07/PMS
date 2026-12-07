@@ -22,46 +22,49 @@ public class AuthController : ControllerBase
     /// Doctor Signup
     /// </summary>
     [HttpPost("register")]
-    [ProducesResponseType(typeof(ApiResponse<AuthResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse<AuthResponseDto>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> Register([FromBody] RegisterDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<AuthResponseDto>.FailureResult("Validation error", errors));
+            return BadRequest(new { message = "Validation error", errors });
         }
 
-        var result = await _authService.RegisterAsync(dto);
-        if (!result.Success)
+        var (data, errorMessage, errorsList) = await _authService.RegisterAsync(dto);
+        if (data == null)
         {
-            return BadRequest(result);
+            return BadRequest(errorsList != null
+                ? new { message = errorMessage, errors = errorsList }
+                : new { message = errorMessage });
         }
 
-        return Ok(result);
+        return Ok(data);
     }
 
     /// <summary>
     /// User Login (Admin or Doctor)
     /// </summary>
     [HttpPost("login")]
-    [ProducesResponseType(typeof(ApiResponse<AuthResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse<AuthResponseDto>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Login([FromBody] LoginDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<AuthResponseDto>.FailureResult("Validation error", errors));
+            return BadRequest(new { message = "Validation error", errors });
         }
 
-        var result = await _authService.LoginAsync(dto);
-        if (!result.Success)
+        var (data, errorMessage) = await _authService.LoginAsync(dto);
+        if (data == null)
         {
-            return Unauthorized(result);
+            return Unauthorized(new { message = errorMessage });
         }
 
-        return Ok(result);
+        return Ok(data);
     }
 
     /// <summary>
@@ -69,7 +72,7 @@ public class AuthController : ControllerBase
     /// </summary>
     [Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Doctor}")]
     [HttpGet("profile")]
-    [ProducesResponseType(typeof(ApiResponse<UserDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -80,42 +83,35 @@ public class AuthController : ControllerBase
         if (string.IsNullOrEmpty(userIdClaim) ||
             !int.TryParse(userIdClaim, out int userId))
         {
-            return Unauthorized(
-                ApiResponse<UserDto>.FailureResult(
-                    "Invalid token claims."));
+            return Unauthorized(new { message = "Invalid token claims." });
         }
 
-        var userResult = await _authService.GetUserByIdAsync(userId);
+        var user = await _authService.GetUserByIdAsync(userId);
 
-        if (!userResult.Success || userResult.Data == null)
+        if (user == null)
         {
-            return NotFound(
-                ApiResponse<UserDto>.FailureResult(
-                    "User profile not found."));
+            return NotFound(new { message = "User profile not found." });
         }
 
-        return Ok(
-            ApiResponse<UserDto>.SuccessResult(
-                userResult.Data,
-                "User profile retrieved successfully."));
+        return Ok(user);
     }
     /// <summary>
     /// Validate if a given user is a Doctor (inter-service endpoint)
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("validate-doctor/{doctorId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(bool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ValidateDoctor(int doctorId)
     {
-        var result = await _authService.ValidateUserRoleAsync(doctorId, UserRoles.Doctor);
-        if (!result.Success)
+        var (found, isValidRole, message) = await _authService.ValidateUserRoleAsync(doctorId, UserRoles.Doctor);
+        if (!found)
         {
-            return NotFound(result);
+            return NotFound(new { message });
         }
 
-        return Ok(result);
+        return Ok(isValidRole);
     }
 
     /// <summary>
@@ -123,17 +119,17 @@ public class AuthController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("users/{userId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<UserDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetUserById(int userId)
     {
-        var result = await _authService.GetUserByIdAsync(userId);
-        if (!result.Success)
+        var user = await _authService.GetUserByIdAsync(userId);
+        if (user == null)
         {
-            return NotFound(result);
+            return NotFound(new { message = "User not found." });
         }
 
-        return Ok(result);
+        return Ok(user);
     }
 
     /// <summary>
@@ -141,11 +137,11 @@ public class AuthController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("users")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<UserDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<UserDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetAllUsers()
     {
-        var result = await _authService.GetAllUsersAsync();
-        return Ok(result);
+        var users = await _authService.GetAllUsersAsync();
+        return Ok(users);
     }
 }

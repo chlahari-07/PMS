@@ -18,10 +18,10 @@
             ) {
                 const result = await response.clone().json();
  
-                // Your API returns the token inside data.token
-                const token = result?.data?.token;
+                // Your API returns the token directly on the login response
+                const token = result?.token;
  
-                if (result?.success && token) {
+                if (token) {
                     const authorization = {
                         Bearer: {
                             name: "Bearer",

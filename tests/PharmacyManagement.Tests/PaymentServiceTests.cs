@@ -70,10 +70,10 @@ public class PaymentServiceTests
             PaymentMethod = "CreditCard",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
-        Assert.That(success.Response.Success, Is.True);
+        Assert.That(success.Data, Is.Not.Null);
         Assert.That(success.StatusCode, Is.EqualTo(200));
-        Assert.That(success.Response.Data!.Amount, Is.EqualTo(100.00m));
-        Assert.That(success.Response.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
+        Assert.That(success.Data!.Amount, Is.EqualTo(100.00m));
+        Assert.That(success.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
         orderClient.Verify(c => c.ConfirmOrderPaymentAsync(11, It.IsAny<CancellationToken>()), Times.Once);
 
         // Duplicate successful payment -> 409 Conflict, no second Payment record
@@ -83,7 +83,7 @@ public class PaymentServiceTests
             PaymentMethod = "UPI",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
-        Assert.That(duplicate.Response.Success, Is.False);
+        Assert.That(duplicate.Data, Is.Null);
         Assert.That(duplicate.StatusCode, Is.EqualTo(409));
         Assert.That(await context.Payments.CountAsync(), Is.EqualTo(1));
 
@@ -99,7 +99,7 @@ public class PaymentServiceTests
 
         var myPayments = await service.GetMyPaymentsAsync(2);
         Assert.That(myPayments.StatusCode, Is.EqualTo(200));
-        Assert.That(myPayments.Response.Data!.Count(), Is.EqualTo(1));
+        Assert.That(myPayments.Data!.Count(), Is.EqualTo(1));
     }
 
     [Test]
@@ -135,8 +135,8 @@ public class PaymentServiceTests
             Outcome = "Failure"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(failed.StatusCode, Is.EqualTo(200));
-        Assert.That(failed.Response.Data!.PaymentStatus, Is.EqualTo(PaymentStatuses.Failed));
-        var originalPaymentId = failed.Response.Data.PaymentId;
+        Assert.That(failed.Data!.PaymentStatus, Is.EqualTo(PaymentStatuses.Failed));
+        var originalPaymentId = failed.Data.PaymentId;
         orderClient.Verify(c => c.SyncPaymentStatusAsync(12, PaymentStatuses.Failed, It.IsAny<CancellationToken>()), Times.Once);
 
         // 2. Retry with different method & Success -> updates the SAME PaymentId (no duplicate row)
@@ -147,9 +147,9 @@ public class PaymentServiceTests
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(retry.StatusCode, Is.EqualTo(200));
-        Assert.That(retry.Response.Data!.PaymentId, Is.EqualTo(originalPaymentId));
-        Assert.That(retry.Response.Data.PaymentMethod, Is.EqualTo("CreditCard"));
-        Assert.That(retry.Response.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
+        Assert.That(retry.Data!.PaymentId, Is.EqualTo(originalPaymentId));
+        Assert.That(retry.Data.PaymentMethod, Is.EqualTo("CreditCard"));
+        Assert.That(retry.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
         Assert.That(await context.Payments.CountAsync(), Is.EqualTo(1));
 
         // 3. Cancelled order cannot be paid or reactivated

@@ -23,24 +23,24 @@ public class DrugsController : ControllerBase
     /// View all non-expired drugs with stock strictly above minimum stock level (Available to both Admin and Doctor users)
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<DrugDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAllDrugs()
     {
-        var result = await _drugService.GetAllDrugsAsync();
-        return Ok(result);
+        var drugs = await _drugService.GetAllDrugsAsync();
+        return Ok(drugs);
     }
 
     /// <summary>
     /// View details of a specific drug by ID (Admin and Doctor)
     /// </summary>
     [HttpGet("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<DrugDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(DrugDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetDrugById(int id)
     {
-        var result = await _drugService.GetDrugByIdAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
+        var drug = await _drugService.GetDrugByIdAsync(id);
+        if (drug == null) return NotFound(new { message = $"Drug with ID {id} was not found." });
+        return Ok(drug);
     }
 
     /// <summary>
@@ -48,11 +48,11 @@ public class DrugsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("low-stock")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<DrugDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetLowStockDrugs()
     {
-        var result = await _drugService.GetLowStockDrugsAsync();
-        return Ok(result);
+        var drugs = await _drugService.GetLowStockDrugsAsync();
+        return Ok(drugs);
     }
 
     /// <summary>
@@ -60,22 +60,22 @@ public class DrugsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("expired")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<DrugDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetExpiredDrugs()
     {
-        var result = await _drugService.GetExpiredDrugsAsync();
-        return Ok(result);
+        var drugs = await _drugService.GetExpiredDrugsAsync();
+        return Ok(drugs);
     }
 
     /// <summary>
     /// Search drugs by name (Admin and Doctor)
     /// </summary>
     [HttpGet("search")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<DrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<DrugDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> SearchDrugs([FromQuery] string? drugName)
     {
-        var result = await _drugService.SearchDrugsAsync(drugName);
-        return Ok(result);
+        var drugs = await _drugService.SearchDrugsAsync(drugName);
+        return Ok(drugs);
     }
 
     /// <summary>
@@ -83,19 +83,25 @@ public class DrugsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPost]
-    [ProducesResponseType(typeof(ApiResponse<DrugDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(DrugDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateDrug([FromBody] CreateDrugDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<DrugDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
-        var result = await _drugService.CreateDrugAsync(dto);
-        if (!result.Success) return BadRequest(result);
-        return CreatedAtAction(nameof(GetDrugById), new { id = result.Data!.DrugId }, result);
+        var (data, errorMessage, validationErrors) = await _drugService.CreateDrugAsync(dto);
+        if (data == null)
+        {
+            return BadRequest(validationErrors != null
+                ? new { message = errorMessage, errors = validationErrors }
+                : new { message = errorMessage });
+        }
+
+        return CreatedAtAction(nameof(GetDrugById), new { id = data.DrugId }, data);
     }
 
     /// <summary>
@@ -103,24 +109,31 @@ public class DrugsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPut("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<DrugDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(DrugDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateDrug(int id, [FromBody] UpdateDrugDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<DrugDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
-        var result = await _drugService.UpdateDrugAsync(id, dto);
-        if (!result.Success)
+        var (data, isNotFound, errorMessage, validationErrors) = await _drugService.UpdateDrugAsync(id, dto);
+        if (data == null)
         {
-            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
-                ? NotFound(result)
-                : BadRequest(result);
+            if (isNotFound)
+            {
+                return NotFound(new { message = errorMessage });
+            }
+
+            return BadRequest(validationErrors != null
+                ? new { message = errorMessage, errors = validationErrors }
+                : new { message = errorMessage });
         }
-        return Ok(result);
+
+        return Ok(data);
     }
 
     /// <summary>
@@ -128,13 +141,13 @@ public class DrugsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpDelete("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(bool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteDrug(int id)
     {
-        var result = await _drugService.DeleteDrugAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
+        var deleted = await _drugService.DeleteDrugAsync(id);
+        if (!deleted) return NotFound(new { message = $"Drug with ID {id} was not found." });
+        return Ok(true);
     }
 
     /// <summary>
@@ -142,7 +155,7 @@ public class DrugsController : ControllerBase
     /// </summary>
     [InternalOrAdminAuthorize]
     [HttpPost("check-availability")]
-    [ProducesResponseType(typeof(ApiResponse<StockCheckResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(StockCheckResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CheckAvailability([FromBody] DeductStockRequestDto request)
     {
@@ -151,33 +164,40 @@ public class DrugsController : ControllerBase
     }
 
     /// <summary>
-    /// Deduct stock for ordered items (Internal / OrderService / Admin)
+    /// Deduct stock for ordered items (Internal / OrderService only)
     /// </summary>
-    [InternalOrAdminAuthorize]
+    [InternalOnlyAuthorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
     [HttpPost("deduct-stock")]
-    [ProducesResponseType(typeof(ApiResponse<DeductStockResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(DeductStockResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeductStock([FromBody] DeductStockRequestDto request)
     {
-        var result = await _drugService.DeductStockAsync(request);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        var (data, errorMessage, errors) = await _drugService.DeductStockAsync(request);
+        if (data == null)
+        {
+            return BadRequest(errors != null
+                ? new { message = errorMessage, errors }
+                : new { message = errorMessage });
+        }
+        return Ok(data);
     }
 
     /// <summary>
-    /// Restore / Release stock when an order is cancelled (Internal / OrderService / Admin)
+    /// Restore / Release stock when an order is cancelled (Internal / OrderService only)
     /// </summary>
-    [InternalOrAdminAuthorize]
+    [InternalOnlyAuthorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
     [HttpPost("restore-stock")]
-    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(bool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RestoreStock([FromBody] DeductStockRequestDto request)
     {
-        var result = await _drugService.RestoreStockAsync(request);
-        if (!result.Success) return BadRequest(result);
-        return Ok(result);
+        var (success, errorMessage) = await _drugService.RestoreStockAsync(request);
+        if (!success) return BadRequest(new { message = errorMessage });
+        return Ok(true);
     }
 }
 
@@ -197,11 +217,11 @@ public class SuppliersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<SupplierDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<SupplierDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAllSuppliers()
     {
-        var result = await _supplierService.GetAllSuppliersAsync();
-        return Ok(result);
+        var suppliers = await _supplierService.GetAllSuppliersAsync();
+        return Ok(suppliers);
     }
 
     /// <summary>
@@ -209,13 +229,13 @@ public class SuppliersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<SupplierDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(SupplierDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetSupplierById(int id)
     {
-        var result = await _supplierService.GetSupplierByIdAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
+        var supplier = await _supplierService.GetSupplierByIdAsync(id);
+        if (supplier == null) return NotFound(new { message = $"Supplier with ID {id} not found." });
+        return Ok(supplier);
     }
 
     /// <summary>
@@ -223,19 +243,19 @@ public class SuppliersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPost]
-    [ProducesResponseType(typeof(ApiResponse<SupplierDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(SupplierDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateSupplier([FromBody] CreateSupplierDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<SupplierDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
-        var result = await _supplierService.CreateSupplierAsync(dto);
-        if (!result.Success) return BadRequest(result);
-        return CreatedAtAction(nameof(GetSupplierById), new { id = result.Data!.SupplierId }, result);
+        var (data, errorMessage) = await _supplierService.CreateSupplierAsync(dto);
+        if (data == null) return BadRequest(new { message = errorMessage });
+        return CreatedAtAction(nameof(GetSupplierById), new { id = data.SupplierId }, data);
     }
 
     /// <summary>
@@ -243,19 +263,25 @@ public class SuppliersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPut("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<SupplierDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(SupplierDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSupplier(int id, [FromBody] UpdateSupplierDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<SupplierDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
-        var result = await _supplierService.UpdateSupplierAsync(id, dto);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
+        var (data, isNotFound, errorMessage) = await _supplierService.UpdateSupplierAsync(id, dto);
+        if (data == null)
+        {
+            return isNotFound
+                ? NotFound(new { message = errorMessage })
+                : BadRequest(new { message = errorMessage });
+        }
+        return Ok(data);
     }
 
     /// <summary>
@@ -263,13 +289,13 @@ public class SuppliersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpDelete("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(bool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteSupplier(int id)
     {
-        var result = await _supplierService.DeleteSupplierAsync(id);
-        if (!result.Success) return NotFound(result);
-        return Ok(result);
+        var deleted = await _supplierService.DeleteSupplierAsync(id);
+        if (!deleted) return NotFound(new { message = $"Supplier with ID {id} not found." });
+        return Ok(true);
     }
 }
 
@@ -291,20 +317,20 @@ public class InventoryController : ControllerBase
     /// </summary>
     [InternalOrAdminAuthorize]
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<InventoryDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<InventoryDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetAllInventory()
     {
         try
         {
-            var result = await _inventoryService.GetAllInventoryAsync();
-            return Ok(result);
+            var records = await _inventoryService.GetAllInventoryAsync();
+            return Ok(records);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to retrieve inventory records.");
             return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<IEnumerable<InventoryDto>>.FailureResult("An error occurred while retrieving inventory records."));
+                new { message = "An error occurred while retrieving inventory records." });
         }
     }
 
@@ -313,22 +339,22 @@ public class InventoryController : ControllerBase
     /// </summary>
     [InternalOrAdminAuthorize]
     [HttpGet("{id:int}")]
-    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(InventoryDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetInventoryById(int id)
     {
         try
         {
-            var result = await _inventoryService.GetInventoryByIdAsync(id);
-            if (!result.Success) return NotFound(result);
-            return Ok(result);
+            var record = await _inventoryService.GetInventoryByIdAsync(id);
+            if (record == null) return NotFound(new { message = $"Inventory record with ID {id} was not found." });
+            return Ok(record);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to retrieve inventory record {InventoryId}.", id);
             return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<InventoryDto>.FailureResult("An error occurred while retrieving the inventory record."));
+                new { message = "An error occurred while retrieving the inventory record." });
         }
     }
 
@@ -337,37 +363,37 @@ public class InventoryController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPost("inward")]
-    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status201Created)]
-    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse<InventoryDto>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(InventoryDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> AddInventoryStock([FromBody] CreateInventoryStockDto dto)
     {
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<InventoryDto>.FailureResult("Validation failed.", errors));
+            return BadRequest(new { message = "Validation failed.", errors });
         }
 
         try
         {
-            var result = await _inventoryService.AddInventoryStockAsync(dto);
-            if (!result.Success)
+            var (data, isNotFound, errorMessage) = await _inventoryService.AddInventoryStockAsync(dto);
+            if (data == null)
             {
-                if (result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+                if (isNotFound)
                 {
-                    return NotFound(result);
+                    return NotFound(new { message = errorMessage });
                 }
-                return BadRequest(result);
+                return BadRequest(new { message = errorMessage });
             }
 
-            return CreatedAtAction(nameof(GetInventoryById), new { id = result.Data!.InventoryId }, result);
+            return CreatedAtAction(nameof(GetInventoryById), new { id = data.InventoryId }, data);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to add inward inventory stock.");
             return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<InventoryDto>.FailureResult("An error occurred while saving the inventory stock record."));
+                new { message = "An error occurred while saving the inventory stock record." });
         }
     }
 }

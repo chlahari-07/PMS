@@ -70,7 +70,6 @@ public class MiddlewareTests
             Assert.That(json, Does.Not.Contain("InvalidOperationException"));
 
             using var doc = JsonDocument.Parse(json);
-            Assert.That(doc.RootElement.GetProperty("success").GetBoolean(), Is.False);
             Assert.That(doc.RootElement.GetProperty("message").GetString(), Is.Not.Empty);
 
             var entries = (List<(LogLevel Level, string Message, Exception? Exception)>)logger.Entries;

@@ -74,10 +74,9 @@ public class InternalOrAdminAuthorizeAttribute : Attribute, IAsyncAuthorizationF
                 return Task.CompletedTask;
             }
 
-            context.Result = new ObjectResult(new ApiResponse<bool>
+            context.Result = new ObjectResult(new
             {
-                Success = false,
-                Message = "Access denied: This operation requires valid internal service authorization or an Admin role."
+                message = "Access denied: This operation requires valid internal service authorization or an Admin role."
             })
             {
                 StatusCode = StatusCodes.Status403Forbidden
@@ -86,10 +85,9 @@ public class InternalOrAdminAuthorizeAttribute : Attribute, IAsyncAuthorizationF
         }
 
         // 3. Neither valid internal key nor authenticated user
-        context.Result = new ObjectResult(new ApiResponse<bool>
+        context.Result = new ObjectResult(new
         {
-            Success = false,
-            Message = "Unauthorized: Valid internal service authorization or Admin JWT authentication is required."
+            message = "Unauthorized: Valid internal service authorization or Admin JWT authentication is required."
         })
         {
             StatusCode = StatusCodes.Status401Unauthorized
@@ -119,10 +117,9 @@ public class InternalOrAuthenticatedAuthorizeAttribute : Attribute, IAsyncAuthor
             return Task.CompletedTask;
         }
 
-        context.Result = new ObjectResult(new ApiResponse<bool>
+        context.Result = new ObjectResult(new
         {
-            Success = false,
-            Message = "Unauthorized: Valid authentication token or internal service authorization is required."
+            message = "Unauthorized: Valid authentication token or internal service authorization is required."
         })
         {
             StatusCode = StatusCodes.Status401Unauthorized
@@ -149,10 +146,9 @@ public class InternalOnlyAuthorizeAttribute : Attribute, IAsyncAuthorizationFilt
 
         if (httpContext.User.Identity?.IsAuthenticated == true)
         {
-            context.Result = new ObjectResult(new ApiResponse<bool>
+            context.Result = new ObjectResult(new
             {
-                Success = false,
-                Message = "Access denied: This operation is restricted to internal backend service communication."
+                message = "Access denied: This operation is restricted to internal backend service communication."
             })
             {
                 StatusCode = StatusCodes.Status403Forbidden
@@ -160,10 +156,9 @@ public class InternalOnlyAuthorizeAttribute : Attribute, IAsyncAuthorizationFilt
             return Task.CompletedTask;
         }
 
-        context.Result = new ObjectResult(new ApiResponse<bool>
+        context.Result = new ObjectResult(new
         {
-            Success = false,
-            Message = "Unauthorized: Valid internal service authorization is required."
+            message = "Unauthorized: Valid internal service authorization is required."
         })
         {
             StatusCode = StatusCodes.Status401Unauthorized

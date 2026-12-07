@@ -6,14 +6,12 @@ using SaleReportService.Repositories;
 
 namespace SaleReportService.Services;
 
-public record ReportServiceResult<T>(ApiResponse<T> Response, int StatusCode);
-
 public interface ISaleReportService
 {
-    Task<ReportServiceResult<SalesReportSummaryDto>> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null);
-    Task<ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>> DownloadReportAsync(string format = "csv");
-    Task<ReportServiceResult<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5);
-    Task<ReportServiceResult<PendingPaymentsReportDto>> GetPendingPaymentsAsync();
+    Task<(SalesReportSummaryDto? Data, int StatusCode, string? ErrorMessage)> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null);
+    Task<((byte[] FileBytes, string FileName, string ContentType)? Data, int StatusCode, string? ErrorMessage)> DownloadReportAsync(string format = "csv");
+    Task<(IEnumerable<TopSellingDrugDto>? Data, int StatusCode, string? ErrorMessage)> GetTopSellingDrugsAsync(int top = 5);
+    Task<(PendingPaymentsReportDto? Data, int StatusCode, string? ErrorMessage)> GetPendingPaymentsAsync();
 }
 
 public class SaleReportServiceClass : ISaleReportService
@@ -38,22 +36,18 @@ public class SaleReportServiceClass : ISaleReportService
         _logger = logger;
     }
 
-    public async Task<ReportServiceResult<SalesReportSummaryDto>> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null)
+    public async Task<(SalesReportSummaryDto? Data, int StatusCode, string? ErrorMessage)> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null)
     {
         if (!TryNormalizeDateRange(fromDate, toDate, out var effectiveFrom, out var effectiveTo, out var dateError))
         {
-            return new ReportServiceResult<SalesReportSummaryDto>(
-                ApiResponse<SalesReportSummaryDto>.FailureResult(dateError!),
-                400);
+            return (null, 400, dateError);
         }
 
         var ordersResult = await _orderDataClient.GetAllOrdersAsync();
         if (!ordersResult.IsSuccess || ordersResult.Data == null)
         {
-            return new ReportServiceResult<SalesReportSummaryDto>(
-                ApiResponse<SalesReportSummaryDto>.FailureResult(
-                    $"Unable to retrieve sales report: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
-                503);
+            return (null, 503,
+                $"Unable to retrieve sales report: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}");
         }
 
         var completedOrders = ordersResult.Data
@@ -101,41 +95,26 @@ public class SaleReportServiceClass : ISaleReportService
             Warnings = breakdown.Warnings
         };
 
-        var msg = breakdown.Warnings.Count > 0
-            ? $"Sales report retrieved with warnings: {string.Join(" ", breakdown.Warnings)}"
-            : "Sales report retrieved successfully.";
-
-        return new ReportServiceResult<SalesReportSummaryDto>(
-            ApiResponse<SalesReportSummaryDto>.SuccessResult(summary, msg),
-            200);
+        return (summary, 200, null);
     }
 
-    public async Task<ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>> DownloadReportAsync(string format = "csv")
+    public async Task<((byte[] FileBytes, string FileName, string ContentType)? Data, int StatusCode, string? ErrorMessage)> DownloadReportAsync(string format = "csv")
     {
         if (string.IsNullOrWhiteSpace(format))
         {
-            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
-                    "Download format is required. Supported formats: csv, pdf, xls."),
-                400);
+            return (null, 400, "Download format is required. Supported formats: csv, pdf, xls.");
         }
 
         var normalizedFormat = format.Trim().ToLowerInvariant();
         if (normalizedFormat != "csv" && normalizedFormat != "pdf" && normalizedFormat != "xls")
         {
-            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
-                    $"Unsupported format '{format}'. Supported formats: csv, pdf, xls."),
-                400);
+            return (null, 400, $"Unsupported format '{format}'. Supported formats: csv, pdf, xls.");
         }
 
         var report = await _reportRepository.GetLatestAsync();
         if (report == null)
         {
-            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.FailureResult(
-                    "No generated sales report was found. Please generate a sales report first."),
-                404);
+            return (null, 404, "No generated sales report was found. Please generate a sales report first.");
         }
 
         decimal totalPurchaseCost = Math.Round(report.TotalRevenue - report.Profit, 2);
@@ -174,49 +153,33 @@ public class SaleReportServiceClass : ISaleReportService
         {
             var csvBytes = ReportExportGenerator.GenerateCsv(
                 report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
-            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
-                    (csvBytes, $"SalesReport_{report.SaleReportId}.csv", "text/csv"),
-                    "CSV sales report generated successfully."),
-                200);
+            return ((csvBytes, $"SalesReport_{report.SaleReportId}.csv", "text/csv"), 200, null);
         }
 
         if (normalizedFormat == "pdf")
         {
             var pdfBytes = ReportExportGenerator.GeneratePdf(
                 report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
-            return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-                ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
-                    (pdfBytes, $"SalesReport_{report.SaleReportId}.pdf", "application/pdf"),
-                    "PDF sales report generated successfully."),
-                200);
+            return ((pdfBytes, $"SalesReport_{report.SaleReportId}.pdf", "application/pdf"), 200, null);
         }
 
         var xlsBytes = ReportExportGenerator.GenerateExcel(
             report, totalItemsSold, totalPurchaseCost, profitMargin, drugWiseSales, breakdownNote);
-        return new ReportServiceResult<(byte[] FileBytes, string FileName, string ContentType)>(
-            ApiResponse<(byte[] FileBytes, string FileName, string ContentType)>.SuccessResult(
-                (xlsBytes, $"SalesReport_{report.SaleReportId}.xls", "application/vnd.ms-excel"),
-                "Excel sales report generated successfully."),
-            200);
+        return ((xlsBytes, $"SalesReport_{report.SaleReportId}.xls", "application/vnd.ms-excel"), 200, null);
     }
 
-    public async Task<ReportServiceResult<IEnumerable<TopSellingDrugDto>>> GetTopSellingDrugsAsync(int top = 5)
+    public async Task<(IEnumerable<TopSellingDrugDto>? Data, int StatusCode, string? ErrorMessage)> GetTopSellingDrugsAsync(int top = 5)
     {
         if (top <= 0)
         {
-            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
-                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult("The 'top' parameter must be greater than zero."),
-                400);
+            return (null, 400, "The 'top' parameter must be greater than zero.");
         }
 
         var ordersResult = await _orderDataClient.GetAllOrdersAsync();
         if (!ordersResult.IsSuccess || ordersResult.Data == null)
         {
-            return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
-                ApiResponse<IEnumerable<TopSellingDrugDto>>.FailureResult(
-                    $"Unable to retrieve top selling drugs: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
-                503);
+            return (null, 503,
+                $"Unable to retrieve top selling drugs: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}");
         }
 
         var completedOrders = ordersResult.Data
@@ -241,29 +204,23 @@ public class SaleReportServiceClass : ISaleReportService
             })
             .ToList();
 
-        return new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
-            ApiResponse<IEnumerable<TopSellingDrugDto>>.SuccessResult(ranked, "Top selling drugs aggregated from actual completed orders and purchase costs."),
-            200);
+        return (ranked, 200, null);
     }
 
-    public async Task<ReportServiceResult<PendingPaymentsReportDto>> GetPendingPaymentsAsync()
+    public async Task<(PendingPaymentsReportDto? Data, int StatusCode, string? ErrorMessage)> GetPendingPaymentsAsync()
     {
         var ordersResult = await _orderDataClient.GetAllOrdersAsync();
         if (!ordersResult.IsSuccess || ordersResult.Data == null)
         {
-            return new ReportServiceResult<PendingPaymentsReportDto>(
-                ApiResponse<PendingPaymentsReportDto>.FailureResult(
-                    $"Unable to retrieve pending payments: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}"),
-                503);
+            return (null, 503,
+                $"Unable to retrieve pending payments: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}");
         }
 
         var paymentsResult = await _paymentDataClient.GetAllPaymentsAsync();
         if (!paymentsResult.IsSuccess || paymentsResult.Data == null)
         {
-            return new ReportServiceResult<PendingPaymentsReportDto>(
-                ApiResponse<PendingPaymentsReportDto>.FailureResult(
-                    $"Unable to retrieve pending payments: {paymentsResult.ErrorMessage ?? "PaymentService is unavailable."}"),
-                503);
+            return (null, 503,
+                $"Unable to retrieve pending payments: {paymentsResult.ErrorMessage ?? "PaymentService is unavailable."}");
         }
 
         var paymentsByOrderId = paymentsResult.Data
@@ -329,9 +286,7 @@ public class SaleReportServiceClass : ISaleReportService
             FailedPayments = new List<PendingPaymentItemDto>()
         };
 
-        return new ReportServiceResult<PendingPaymentsReportDto>(
-            ApiResponse<PendingPaymentsReportDto>.SuccessResult(report, "Pending payments retrieved successfully."),
-            200);
+        return (report, 200, null);
     }
 
     private static bool TryNormalizeDateRange(

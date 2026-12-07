@@ -25,7 +25,7 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPost("cart")]
-    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(CartResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -34,17 +34,17 @@ public class OrdersController : ControllerBase
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<CartResponseDto>.FailureResult("Validation error", errors));
+            return BadRequest(new { message = "Validation error", errors });
         }
 
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(new { message = "Doctor ID could not be identified from authentication token." });
         }
 
-        var result = await _orderService.AddToCartAsync(doctorId, dto);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, validationErrors) = await _orderService.AddToCartAsync(doctorId, dto);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, validationErrors);
     }
 
     /// <summary>
@@ -52,18 +52,18 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpGet("cart")]
-    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(CartResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetCart()
     {
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _orderService.GetCartAsync(doctorId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.GetCartAsync(doctorId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -71,7 +71,7 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPut("cart/{itemId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(CartResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -81,17 +81,17 @@ public class OrdersController : ControllerBase
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-            return BadRequest(ApiResponse<CartResponseDto>.FailureResult("Validation error", errors));
+            return BadRequest(new { message = "Validation error", errors });
         }
 
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(new { message = "Doctor ID could not be identified from authentication token." });
         }
 
-        var result = await _orderService.UpdateCartItemAsync(doctorId, itemId, dto);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, validationErrors) = await _orderService.UpdateCartItemAsync(doctorId, itemId, dto);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, validationErrors);
     }
 
     /// <summary>
@@ -99,7 +99,7 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpDelete("cart/{itemId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(CartResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> RemoveCartItem(int itemId)
@@ -107,11 +107,11 @@ public class OrdersController : ControllerBase
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _orderService.RemoveCartItemAsync(doctorId, itemId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.RemoveCartItemAsync(doctorId, itemId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -119,18 +119,18 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpDelete("cart")]
-    [ProducesResponseType(typeof(ApiResponse<CartResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(CartResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> ClearCart()
     {
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<CartResponseDto>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _orderService.ClearCartAsync(doctorId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.ClearCartAsync(doctorId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -138,7 +138,7 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPost("checkout")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -147,16 +147,16 @@ public class OrdersController : ControllerBase
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Doctor ID could not be identified from authentication token."));
+            return Unauthorized(new { message = "Doctor ID could not be identified from authentication token." });
         }
 
-        var result = await _orderService.CheckoutAsync(doctorId);
-        if (!result.Response.Success || result.Response.Data == null)
+        var (data, statusCode, errorMessage, errors) = await _orderService.CheckoutAsync(doctorId);
+        if (data == null)
         {
-            return StatusCode(result.StatusCode, result.Response);
+            return BuildErrorResult(statusCode, errorMessage, errors);
         }
 
-        return CreatedAtAction(nameof(GetOrderById), new { orderId = result.Response.Data.OrderId }, result.Response);
+        return CreatedAtAction(nameof(GetOrderById), new { orderId = data.OrderId }, data);
     }
 
     /// <summary>
@@ -164,18 +164,18 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpGet("my-orders")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetMyOrders()
     {
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<IEnumerable<OrderResponseDto>>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _orderService.GetMyOrdersAsync(doctorId);
-        return Ok(result);
+        var orders = await _orderService.GetMyOrdersAsync(doctorId);
+        return Ok(orders);
     }
 
     /// <summary>
@@ -183,14 +183,14 @@ public class OrdersController : ControllerBase
     /// </summary>
     [InternalOrAuthenticatedAuthorize]
     [HttpGet("{orderId:int}")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetOrderById(int orderId)
     {
-        var result = await _orderService.GetOrderByIdAsync(orderId);
-        if (!result.Success || result.Data == null) return NotFound(result);
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (order == null) return NotFound(new { message = $"Order with ID {orderId} not found." });
 
         if (!InternalServiceAuthHelper.HasValidInternalKey(HttpContext))
         {
@@ -198,14 +198,14 @@ public class OrdersController : ControllerBase
             int currentUserId = ExtractDoctorId();
 
             if (string.Equals(userRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
-                result.Data.DoctorID != currentUserId)
+                order.DoctorID != currentUserId)
             {
                 return StatusCode(StatusCodes.Status403Forbidden,
-                    ApiResponse<OrderResponseDto>.FailureResult("Access denied: You can only view orders placed by yourself."));
+                    new { message = "Access denied: You can only view orders placed by yourself." });
             }
         }
 
-        return Ok(result);
+        return Ok(order);
     }
 
     /// <summary>
@@ -213,13 +213,13 @@ public class OrdersController : ControllerBase
     /// </summary>
     [InternalOrAdminAuthorize]
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetAllOrders()
     {
-        var result = await _orderService.GetAllOrdersAsync();
-        return Ok(result);
+        var orders = await _orderService.GetAllOrdersAsync();
+        return Ok(orders);
     }
 
     /// <summary>
@@ -227,7 +227,7 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPut("{orderId:int}/cancel")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -239,11 +239,11 @@ public class OrdersController : ControllerBase
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
         {
-            return Unauthorized(ApiResponse<OrderResponseDto>.FailureResult("Unauthorized doctor token."));
+            return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var result = await _orderService.CancelOrderAsync(orderId, doctorId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.CancelOrderAsync(orderId, doctorId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -251,12 +251,12 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("{orderId:int}/validate")]
-    [ProducesResponseType(typeof(ApiResponse<ValidateOrderResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidateOrderResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ValidateOrder(int orderId)
     {
         var result = await _orderService.ValidateOrderAsync(orderId);
-        if (!result.Success) return NotFound(result);
+        if (result == null) return NotFound(new { message = $"Order {orderId} does not exist." });
         return Ok(result);
     }
 
@@ -265,13 +265,13 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpPut("{orderId:int}/pickup")]
-    [ProducesResponseType(typeof(ApiResponse<OrderResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> MarkOrderAsPickedUp(int orderId)
     {
-        var result = await _orderService.MarkOrderAsPickedUpAsync(orderId);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.MarkOrderAsPickedUpAsync(orderId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -279,11 +279,11 @@ public class OrdersController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("picked-up")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<OrderResponseDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<OrderResponseDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetPickedUpOrders()
     {
-        var result = await _orderService.GetPickedUpOrdersAsync();
-        return Ok(result);
+        var orders = await _orderService.GetPickedUpOrdersAsync();
+        return Ok(orders);
     }
 
     /// <summary>
@@ -295,8 +295,12 @@ public class OrdersController : ControllerBase
     [HttpPut("{orderId:int}/confirm-payment")]
     public async Task<IActionResult> ConfirmPaymentInternal(int orderId, [FromBody] InternalPaymentStatusUpdateDto? dto)
     {
-        var result = await _orderService.ConfirmPaymentAsync(orderId, dto?.TransactionReference);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.ConfirmPaymentAsync(orderId, dto?.TransactionReference);
+        if (data != null)
+        {
+            return StatusCode(statusCode, data);
+        }
+        return BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>
@@ -308,8 +312,20 @@ public class OrdersController : ControllerBase
     [HttpPut("{orderId:int}/payment-status")]
     public async Task<IActionResult> SyncPaymentStatusInternal(int orderId, [FromBody] InternalPaymentStatusUpdateDto dto)
     {
-        var result = await _orderService.SyncPaymentStatusAsync(orderId, dto);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage, errors) = await _orderService.SyncPaymentStatusAsync(orderId, dto);
+        if (data != null)
+        {
+            return StatusCode(statusCode, data);
+        }
+        return BuildErrorResult(statusCode, errorMessage, errors);
+    }
+
+    private IActionResult BuildErrorResult(int statusCode, string? errorMessage, List<string>? errors)
+    {
+        object body = errors != null
+            ? new { message = errorMessage, errors }
+            : new { message = errorMessage };
+        return StatusCode(statusCode, body);
     }
 
     private int ExtractDoctorId()

@@ -142,8 +142,8 @@ public class SaleReportServiceTests
         var result = await service.GetSalesReportAsync(baseDate, baseDate.AddDays(5));
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Success, Is.True);
-        var data = result.Response.Data!;
+        Assert.That(result.Data, Is.Not.Null);
+        var data = result.Data!;
         Assert.That(data.TotalOrders, Is.EqualTo(2));
         Assert.That(data.TotalItemsSold, Is.EqualTo(21)); // 10 + 5 + 6
         Assert.That(data.TotalRevenue, Is.EqualTo(270.00m)); // (15*12) + (6*15)
@@ -174,9 +174,9 @@ public class SaleReportServiceTests
         var result = await service.GetSalesReportAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalOrders, Is.EqualTo(2));
-        Assert.That(result.Response.Data.FromDate, Is.EqualTo(baseDate.AddDays(1).Date));
-        Assert.That(result.Response.Data.ToDate, Is.EqualTo(baseDate.AddDays(2).Date));
+        Assert.That(result.Data!.TotalOrders, Is.EqualTo(2));
+        Assert.That(result.Data.FromDate, Is.EqualTo(baseDate.AddDays(1).Date));
+        Assert.That(result.Data.ToDate, Is.EqualTo(baseDate.AddDays(2).Date));
         Assert.That(await context.SaleReports.CountAsync(), Is.EqualTo(1));
 
         var saved = await context.SaleReports.SingleAsync();
@@ -199,8 +199,8 @@ public class SaleReportServiceTests
         var result = await service.GetSalesReportAsync(targetDay, targetDay);
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalOrders, Is.EqualTo(1));
-        Assert.That(result.Response.Data.TotalRevenue, Is.EqualTo(150.00m));
+        Assert.That(result.Data!.TotalOrders, Is.EqualTo(1));
+        Assert.That(result.Data.TotalRevenue, Is.EqualTo(150.00m));
     }
 
     [Test]
@@ -215,7 +215,7 @@ public class SaleReportServiceTests
             new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc));
 
         Assert.That(result.StatusCode, Is.EqualTo(400));
-        Assert.That(result.Response.Success, Is.False);
+        Assert.That(result.Data, Is.Null);
     }
 
     [Test]
@@ -232,13 +232,13 @@ public class SaleReportServiceTests
             new DateTime(2026, 11, 25, 0, 0, 0, DateTimeKind.Utc));
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalOrders, Is.EqualTo(0));
-        Assert.That(result.Response.Data.TotalItemsSold, Is.EqualTo(0));
-        Assert.That(result.Response.Data.TotalRevenue, Is.EqualTo(0m));
-        Assert.That(result.Response.Data.TotalPurchaseCost, Is.EqualTo(0m));
-        Assert.That(result.Response.Data.TotalProfit, Is.EqualTo(0m));
-        Assert.That(result.Response.Data.ProfitMargin, Is.EqualTo(0m));
-        Assert.That(result.Response.Data.DrugWiseSales, Is.Empty);
+        Assert.That(result.Data!.TotalOrders, Is.EqualTo(0));
+        Assert.That(result.Data.TotalItemsSold, Is.EqualTo(0));
+        Assert.That(result.Data.TotalRevenue, Is.EqualTo(0m));
+        Assert.That(result.Data.TotalPurchaseCost, Is.EqualTo(0m));
+        Assert.That(result.Data.TotalProfit, Is.EqualTo(0m));
+        Assert.That(result.Data.ProfitMargin, Is.EqualTo(0m));
+        Assert.That(result.Data.DrugWiseSales, Is.Empty);
     }
 
     [Test]
@@ -273,8 +273,8 @@ public class SaleReportServiceTests
         var result = await service.GetSalesReportAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalOrders, Is.EqualTo(0));
-        Assert.That(result.Response.Data.TotalRevenue, Is.EqualTo(0m));
+        Assert.That(result.Data!.TotalOrders, Is.EqualTo(0));
+        Assert.That(result.Data.TotalRevenue, Is.EqualTo(0m));
     }
 
     [Test]
@@ -307,12 +307,12 @@ public class SaleReportServiceTests
         var result = await service.GetSalesReportAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalRevenue, Is.EqualTo(1220.00m));
-        Assert.That(result.Response.Data.TotalPurchaseCost, Is.EqualTo(640.00m));
-        Assert.That(result.Response.Data.TotalProfit, Is.EqualTo(560.00m)); // (1200 - 640); excludes missing-cost item
-        Assert.That(result.Response.Data.Warnings, Is.Not.Empty);
-        Assert.That(result.Response.Data.DrugWiseSales.Single(d => d.DrugId == 2).HasMissingCostData, Is.True);
-        Assert.That(result.Response.Data.DrugWiseSales.Single(d => d.DrugId == 2).TotalProfit, Is.EqualTo(0m));
+        Assert.That(result.Data!.TotalRevenue, Is.EqualTo(1220.00m));
+        Assert.That(result.Data.TotalPurchaseCost, Is.EqualTo(640.00m));
+        Assert.That(result.Data.TotalProfit, Is.EqualTo(560.00m)); // (1200 - 640); excludes missing-cost item
+        Assert.That(result.Data.Warnings, Is.Not.Empty);
+        Assert.That(result.Data.DrugWiseSales.Single(d => d.DrugId == 2).HasMissingCostData, Is.True);
+        Assert.That(result.Data.DrugWiseSales.Single(d => d.DrugId == 2).TotalProfit, Is.EqualTo(0m));
     }
 
     [Test]
@@ -366,7 +366,7 @@ public class SaleReportServiceTests
         var result = await service.GetTopSellingDrugsAsync(top: 2);
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        var list = result.Response.Data!.ToList();
+        var list = result.Data!.ToList();
         Assert.That(list.Count, Is.EqualTo(2));
         Assert.That(list[0].Rank, Is.EqualTo(1));
         Assert.That(list[0].DrugId, Is.EqualTo(2));
@@ -391,7 +391,7 @@ public class SaleReportServiceTests
         var result = await service.GetTopSellingDrugsAsync(top: 5);
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        var list = result.Response.Data!.ToList();
+        var list = result.Data!.ToList();
         Assert.That(list.Count, Is.EqualTo(2));
         Assert.That(list[0].DrugId, Is.EqualTo(1)); // 10 + 5 = 15 across multiple days
         Assert.That(list[0].QuantitySold, Is.EqualTo(15));
@@ -448,8 +448,8 @@ public class SaleReportServiceTests
         var download = await service.DownloadReportAsync("pdf");
 
         Assert.That(download.StatusCode, Is.EqualTo(200));
-        Assert.That(download.Response.Success, Is.True);
-        var file = download.Response.Data;
+        Assert.That(download.Data, Is.Not.Null);
+        var file = download.Data!.Value;
         Assert.That(file.FileName, Is.EqualTo($"SalesReport_{latest.SaleReportId}.pdf"));
         Assert.That(file.ContentType, Is.EqualTo("application/pdf"));
         Assert.That(file.FileBytes.Length, Is.GreaterThan(500));
@@ -475,9 +475,9 @@ public class SaleReportServiceTests
         // Default CSV download
         var csvDownload = await service.DownloadReportAsync();
         Assert.That(csvDownload.StatusCode, Is.EqualTo(200));
-        Assert.That(csvDownload.Response.Data.FileName, Is.EqualTo($"SalesReport_{latest.SaleReportId}.csv"));
-        Assert.That(csvDownload.Response.Data.ContentType, Is.EqualTo("text/csv"));
-        var csvText = Encoding.UTF8.GetString(csvDownload.Response.Data.FileBytes);
+        Assert.That(csvDownload.Data!.Value.FileName, Is.EqualTo($"SalesReport_{latest.SaleReportId}.csv"));
+        Assert.That(csvDownload.Data!.Value.ContentType, Is.EqualTo("text/csv"));
+        var csvText = Encoding.UTF8.GetString(csvDownload.Data!.Value.FileBytes);
         Assert.That(csvText, Does.Contain("Paracetamol 500mg"));
         Assert.That(csvText, Does.Contain("Ibuprofen 400mg"));
         Assert.That(csvText, Does.Contain("270.00"));
@@ -485,7 +485,7 @@ public class SaleReportServiceTests
         // Excel download
         var download = await service.DownloadReportAsync("xls");
         Assert.That(download.StatusCode, Is.EqualTo(200));
-        var file = download.Response.Data;
+        var file = download.Data!.Value;
         Assert.That(file.FileName, Is.EqualTo($"SalesReport_{latest.SaleReportId}.xls"));
         Assert.That(file.ContentType, Is.EqualTo("application/vnd.ms-excel"));
 
@@ -537,11 +537,11 @@ public class SaleReportServiceTests
         var xlsMixed = await service.DownloadReportAsync("Xls");
 
         Assert.That(csvMixed.StatusCode, Is.EqualTo(200));
-        Assert.That(csvMixed.Response.Data.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.csv"));
+        Assert.That(csvMixed.Data!.Value.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.csv"));
         Assert.That(pdfUpper.StatusCode, Is.EqualTo(200));
-        Assert.That(pdfUpper.Response.Data.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.pdf"));
+        Assert.That(pdfUpper.Data!.Value.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.pdf"));
         Assert.That(xlsMixed.StatusCode, Is.EqualTo(200));
-        Assert.That(xlsMixed.Response.Data.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.xls"));
+        Assert.That(xlsMixed.Data!.Value.FileName, Is.EqualTo($"SalesReport_{saved.SaleReportId}.xls"));
     }
 
     [Test]
@@ -592,7 +592,7 @@ public class SaleReportServiceTests
         Assert.That(csv.StatusCode, Is.EqualTo(200));
         Assert.That(pdf.StatusCode, Is.EqualTo(200));
         Assert.That(xls.StatusCode, Is.EqualTo(200));
-        Assert.That(Encoding.ASCII.GetString(pdf.Response.Data.FileBytes, 0, 5), Is.EqualTo("%PDF-"));
+        Assert.That(Encoding.ASCII.GetString(pdf.Data!.Value.FileBytes, 0, 5), Is.EqualTo("%PDF-"));
     }
 
     [Test]
@@ -630,7 +630,7 @@ public class SaleReportServiceTests
         var result = await service.GetPendingPaymentsAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        var data = result.Response.Data!;
+        var data = result.Data!;
         Assert.That(data.FromDate, Is.Null);
         Assert.That(data.ToDate, Is.Null);
         Assert.That(data.TotalPendingPayments, Is.EqualTo(2));
@@ -708,20 +708,16 @@ public class SaleReportServiceTests
     {
         var mockService = new Mock<ISaleReportService>();
         mockService.Setup(s => s.GetSalesReportAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>()))
-            .ReturnsAsync(new ReportServiceResult<SalesReportSummaryDto>(
-                ApiResponse<SalesReportSummaryDto>.SuccessResult(new SalesReportSummaryDto { TotalOrders = 3 }), 200));
+            .ReturnsAsync((new SalesReportSummaryDto { TotalOrders = 3 }, 200, (string?)null));
 
         mockService.Setup(s => s.GetTopSellingDrugsAsync(5))
-            .ReturnsAsync(new ReportServiceResult<IEnumerable<TopSellingDrugDto>>(
-                ApiResponse<IEnumerable<TopSellingDrugDto>>.SuccessResult(new[] { new TopSellingDrugDto { DrugId = 1, QuantitySold = 10 } }), 200));
+            .ReturnsAsync(((IEnumerable<TopSellingDrugDto>)new[] { new TopSellingDrugDto { DrugId = 1, QuantitySold = 10 } }, 200, (string?)null));
 
         mockService.Setup(s => s.DownloadReportAsync("csv"))
-            .ReturnsAsync(new ReportServiceResult<(byte[], string, string)>(
-                ApiResponse<(byte[], string, string)>.SuccessResult((new byte[] { 1, 2, 3 }, "SalesReport_1.csv", "text/csv")), 200));
+            .ReturnsAsync(((new byte[] { 1, 2, 3 }, "SalesReport_1.csv", "text/csv"), 200, (string?)null));
 
         mockService.Setup(s => s.GetPendingPaymentsAsync())
-            .ReturnsAsync(new ReportServiceResult<PendingPaymentsReportDto>(
-                ApiResponse<PendingPaymentsReportDto>.SuccessResult(new PendingPaymentsReportDto { TotalPendingPayments = 1 }), 200));
+            .ReturnsAsync((new PendingPaymentsReportDto { TotalPendingPayments = 1 }, 200, (string?)null));
 
         var controller = new SaleReportsController(mockService.Object);
 
@@ -768,10 +764,10 @@ public class SaleReportServiceTests
         var result = await service.GetPendingPaymentsAsync();
 
         Assert.That(result.StatusCode, Is.EqualTo(200));
-        Assert.That(result.Response.Data!.TotalPendingPayments, Is.EqualTo(0));
-        Assert.That(result.Response.Data.TotalPendingAmount, Is.EqualTo(0m));
-        Assert.That(result.Response.Data.TotalFailedPayments, Is.EqualTo(0));
-        Assert.That(result.Response.Data.TotalFailedAmount, Is.EqualTo(0m));
+        Assert.That(result.Data!.TotalPendingPayments, Is.EqualTo(0));
+        Assert.That(result.Data.TotalPendingAmount, Is.EqualTo(0m));
+        Assert.That(result.Data.TotalFailedPayments, Is.EqualTo(0));
+        Assert.That(result.Data.TotalFailedAmount, Is.EqualTo(0m));
     }
 
     [Test]
@@ -799,8 +795,8 @@ public class SaleReportServiceTests
         var controller = new PaymentsController(payService);
         var actionResult = await controller.GetAllPaymentsInternal() as ObjectResult;
         Assert.That(actionResult?.StatusCode, Is.EqualTo(200));
-        var payload = actionResult!.Value as Common.ApiResponse<IEnumerable<PaymentService.DTOs.PaymentResponseDto>>;
-        Assert.That(payload!.Data!.Count(), Is.EqualTo(1));
+        var payload = actionResult!.Value as IEnumerable<PaymentService.DTOs.PaymentResponseDto>;
+        Assert.That(payload!.Count(), Is.EqualTo(1));
 
         // Verify InternalOnlyAuthorize + ApiExplorerSettings(IgnoreApi = true)
         var method = typeof(PaymentsController).GetMethod(nameof(PaymentsController.GetAllPaymentsInternal))!;
@@ -838,20 +834,20 @@ public class SaleReportServiceTests
             {
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = JsonContent.Create(ApiResponse<List<InterServiceOrderDetailsDto>>.SuccessResult(new List<InterServiceOrderDetailsDto>
+                    Content = JsonContent.Create(new List<InterServiceOrderDetailsDto>
                     {
                         new() { OrderId = 1, TotalAmount = 50m, OrderStatus = OrderStatuses.PickedUp }
-                    }))
+                    })
                 };
             }
             if (req.RequestUri.AbsolutePath == "/api/payments/internal")
             {
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = JsonContent.Create(ApiResponse<List<InterServicePaymentDto>>.SuccessResult(new List<InterServicePaymentDto>
+                    Content = JsonContent.Create(new List<InterServicePaymentDto>
                     {
                         new() { PaymentId = 9, OrderId = 1, Amount = 50m, PaymentStatus = PaymentStatuses.Pending, PaymentMethod = "UPI" }
-                    }))
+                    })
                 };
             }
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);

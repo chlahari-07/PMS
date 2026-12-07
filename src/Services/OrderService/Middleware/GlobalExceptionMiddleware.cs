@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Common;
 
 namespace OrderService.Middleware;
 
@@ -55,8 +54,10 @@ public class GlobalExceptionMiddleware
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
 
-        var errorResponse = ApiResponse<object?>.FailureResult(
-            "An unexpected internal server error occurred. Please try again later.");
+        var errorResponse = new
+        {
+            message = "An unexpected internal server error occurred. Please try again later."
+        };
 
         var json = JsonSerializer.Serialize(errorResponse, JsonOptions);
         await context.Response.WriteAsync(json);

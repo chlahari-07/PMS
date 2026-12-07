@@ -23,13 +23,13 @@ public class SaleReportsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<SalesReportSummaryDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(SalesReportSummaryDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetSalesReport([FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
     {
-        var result = await _saleReportService.GetSalesReportAsync(fromDate, toDate);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _saleReportService.GetSalesReportAsync(fromDate, toDate);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     /// <summary>
@@ -38,17 +38,17 @@ public class SaleReportsController : ControllerBase
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("download")]
     [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DownloadReport([FromQuery] string format = "csv")
     {
-        var result = await _saleReportService.DownloadReportAsync(format);
-        if (!result.Response.Success || result.Response.Data == default)
+        var (data, statusCode, errorMessage) = await _saleReportService.DownloadReportAsync(format);
+        if (!data.HasValue)
         {
-            return StatusCode(result.StatusCode, ApiResponse<string>.FailureResult(result.Response.Message, result.Response.Errors));
+            return StatusCode(statusCode, new { message = errorMessage });
         }
 
-        var export = result.Response.Data;
+        var export = data.Value;
         return File(export.FileBytes, export.ContentType, export.FileName);
     }
 
@@ -57,13 +57,13 @@ public class SaleReportsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("top-selling-drugs")]
-    [ProducesResponseType(typeof(ApiResponse<IEnumerable<TopSellingDrugDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(IEnumerable<TopSellingDrugDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetTopSellingDrugs([FromQuery] int top = 5)
     {
-        var result = await _saleReportService.GetTopSellingDrugsAsync(top);
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _saleReportService.GetTopSellingDrugsAsync(top);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 
     /// <summary>
@@ -71,11 +71,11 @@ public class SaleReportsController : ControllerBase
     /// </summary>
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("/api/payments/pending")]
-    [ProducesResponseType(typeof(ApiResponse<PendingPaymentsReportDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PendingPaymentsReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetPendingPayments()
     {
-        var result = await _saleReportService.GetPendingPaymentsAsync();
-        return StatusCode(result.StatusCode, result.Response);
+        var (data, statusCode, errorMessage) = await _saleReportService.GetPendingPaymentsAsync();
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 }

@@ -8,28 +8,26 @@ using OrderService.Repositories;
 
 namespace OrderService.Services;
 
-public record OrderOperationResult<T>(ApiResponse<T> Response, int StatusCode);
-
 public interface IOrderService
 {
-    Task<OrderOperationResult<CartResponseDto>> AddToCartAsync(int doctorId, AddToCartDto dto);
-    Task<OrderOperationResult<CartResponseDto>> GetCartAsync(int doctorId);
-    Task<OrderOperationResult<CartResponseDto>> UpdateCartItemAsync(int doctorId, int itemId, UpdateCartItemDto dto);
-    Task<OrderOperationResult<CartResponseDto>> RemoveCartItemAsync(int doctorId, int itemId);
-    Task<OrderOperationResult<CartResponseDto>> ClearCartAsync(int doctorId);
+    Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> AddToCartAsync(int doctorId, AddToCartDto dto);
+    Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> GetCartAsync(int doctorId);
+    Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> UpdateCartItemAsync(int doctorId, int itemId, UpdateCartItemDto dto);
+    Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> RemoveCartItemAsync(int doctorId, int itemId);
+    Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> ClearCartAsync(int doctorId);
 
-    Task<OrderOperationResult<OrderResponseDto>> CheckoutAsync(int doctorId);
-    Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetMyOrdersAsync(int doctorId);
-    Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetAllOrdersAsync();
-    Task<ApiResponse<OrderResponseDto>> GetOrderByIdAsync(int orderId);
+    Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CheckoutAsync(int doctorId);
+    Task<IEnumerable<OrderResponseDto>> GetMyOrdersAsync(int doctorId);
+    Task<IEnumerable<OrderResponseDto>> GetAllOrdersAsync();
+    Task<OrderResponseDto?> GetOrderByIdAsync(int orderId);
 
-    Task<OrderOperationResult<OrderResponseDto>> CancelOrderAsync(int orderId, int doctorId);
-    Task<OrderOperationResult<OrderResponseDto>> MarkOrderAsPickedUpAsync(int orderId);
-    Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetPickedUpOrdersAsync();
-    Task<ApiResponse<ValidateOrderResultDto>> ValidateOrderAsync(int orderId);
+    Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelOrderAsync(int orderId, int doctorId);
+    Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> MarkOrderAsPickedUpAsync(int orderId);
+    Task<IEnumerable<OrderResponseDto>> GetPickedUpOrdersAsync();
+    Task<ValidateOrderResultDto?> ValidateOrderAsync(int orderId);
 
-    Task<OrderOperationResult<OrderPaymentSyncResultDto>> ConfirmPaymentAsync(int orderId, string? transactionReference);
-    Task<OrderOperationResult<OrderPaymentSyncResultDto>> SyncPaymentStatusAsync(int orderId, InternalPaymentStatusUpdateDto dto);
+    Task<(OrderPaymentSyncResultDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> ConfirmPaymentAsync(int orderId, string? transactionReference);
+    Task<(OrderPaymentSyncResultDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> SyncPaymentStatusAsync(int orderId, InternalPaymentStatusUpdateDto dto);
 }
 
 public class OrderServiceClass : IOrderService
@@ -53,7 +51,7 @@ public class OrderServiceClass : IOrderService
         _logger = logger;
     }
 
-    public async Task<OrderOperationResult<CartResponseDto>> AddToCartAsync(int doctorId, AddToCartDto dto)
+    public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> AddToCartAsync(int doctorId, AddToCartDto dto)
     {
         if (dto.DrugId <= 0 || dto.Quantity <= 0)
         {
@@ -97,7 +95,7 @@ public class OrderServiceClass : IOrderService
                     }
                 };
                 await _orderRepository.CreateOrderAsync(cart);
-                return Success(MapCartToDto(cart), "Medicine added to cart.");
+                return Success(MapCartToDto(cart));
             }
 
             var existingItem = cart.OrderItems.FirstOrDefault(i => i.DrugId == dto.DrugId);
@@ -124,7 +122,7 @@ public class OrderServiceClass : IOrderService
             cart.OrderDate = DateTime.UtcNow;
             cart.TotalAmount = cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice);
             await _orderRepository.UpdateOrderAsync(cart);
-            return Success(MapCartToDto(cart), existingItem != null ? "Cart item quantity updated." : "Medicine added to cart.");
+            return Success(MapCartToDto(cart));
         }
         finally
         {
@@ -132,7 +130,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<CartResponseDto>> GetCartAsync(int doctorId)
+    public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> GetCartAsync(int doctorId)
     {
         var cart = await _orderRepository.GetCartByDoctorIdAsync(doctorId);
         if (cart == null)
@@ -144,13 +142,13 @@ public class OrderServiceClass : IOrderService
                 UpdatedAt = DateTime.UtcNow,
                 TotalAmount = 0m,
                 Items = new List<CartItemResponseDto>()
-            }, "Cart is currently empty.");
+            });
         }
 
-        return Success(MapCartToDto(cart), "Doctor cart retrieved successfully.");
+        return Success(MapCartToDto(cart));
     }
 
-    public async Task<OrderOperationResult<CartResponseDto>> UpdateCartItemAsync(int doctorId, int itemId, UpdateCartItemDto dto)
+    public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> UpdateCartItemAsync(int doctorId, int itemId, UpdateCartItemDto dto)
     {
         if (dto.Quantity <= 0)
         {
@@ -184,7 +182,7 @@ public class OrderServiceClass : IOrderService
             cart.TotalAmount = cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice);
             await _orderRepository.UpdateOrderAsync(cart);
 
-            return Success(MapCartToDto(cart), "Cart item quantity updated successfully.");
+            return Success(MapCartToDto(cart));
         }
         finally
         {
@@ -192,7 +190,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<CartResponseDto>> RemoveCartItemAsync(int doctorId, int itemId)
+    public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> RemoveCartItemAsync(int doctorId, int itemId)
     {
         var cartLock = _cartLocks.GetOrAdd(doctorId, _ => new SemaphoreSlim(1, 1));
         await cartLock.WaitAsync();
@@ -211,7 +209,7 @@ public class OrderServiceClass : IOrderService
             cart.TotalAmount = cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice);
             await _orderRepository.UpdateOrderAsync(cart);
 
-            return Success(MapCartToDto(cart), "Medicine removed from cart.");
+            return Success(MapCartToDto(cart));
         }
         finally
         {
@@ -219,7 +217,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<CartResponseDto>> ClearCartAsync(int doctorId)
+    public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> ClearCartAsync(int doctorId)
     {
         var cartLock = _cartLocks.GetOrAdd(doctorId, _ => new SemaphoreSlim(1, 1));
         await cartLock.WaitAsync();
@@ -238,8 +236,7 @@ public class OrderServiceClass : IOrderService
 
             return Success(cart != null
                 ? MapCartToDto(cart)
-                : new CartResponseDto { DoctorId = doctorId, UpdatedAt = DateTime.UtcNow },
-                "Doctor cart cleared successfully.");
+                : new CartResponseDto { DoctorId = doctorId, UpdatedAt = DateTime.UtcNow });
         }
         finally
         {
@@ -247,7 +244,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<OrderResponseDto>> CheckoutAsync(int doctorId)
+    public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CheckoutAsync(int doctorId)
     {
         var cartLock = _cartLocks.GetOrAdd(doctorId, _ => new SemaphoreSlim(1, 1));
         await cartLock.WaitAsync();
@@ -359,9 +356,7 @@ public class OrderServiceClass : IOrderService
                     await _orderRepository.UpdateOrderAsync(cart);
                 });
 
-                return new OrderOperationResult<OrderResponseDto>(
-                    ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(cart), "Checkout completed and order created successfully."),
-                    201);
+                return (MapToDto(cart), 201, null, null);
             }
             catch (Exception ex)
             {
@@ -380,31 +375,25 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetMyOrdersAsync(int doctorId)
+    public async Task<IEnumerable<OrderResponseDto>> GetMyOrdersAsync(int doctorId)
     {
         var orders = await _orderRepository.GetOrdersByDoctorIdAsync(doctorId);
-        var dtos = orders.Select(MapToDto);
-        return ApiResponse<IEnumerable<OrderResponseDto>>.SuccessResult(dtos, "Orders retrieved successfully.");
+        return orders.Select(MapToDto);
     }
 
-    public async Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetAllOrdersAsync()
+    public async Task<IEnumerable<OrderResponseDto>> GetAllOrdersAsync()
     {
         var orders = await _orderRepository.GetAllOrdersAsync();
-        var dtos = orders.Select(MapToDto);
-        return ApiResponse<IEnumerable<OrderResponseDto>>.SuccessResult(dtos, "All orders retrieved successfully.");
+        return orders.Select(MapToDto);
     }
 
-    public async Task<ApiResponse<OrderResponseDto>> GetOrderByIdAsync(int orderId)
+    public async Task<OrderResponseDto?> GetOrderByIdAsync(int orderId)
     {
         var order = await _orderRepository.GetOrderByIdAsync(orderId);
-        if (order == null)
-        {
-            return ApiResponse<OrderResponseDto>.FailureResult($"Order with ID {orderId} not found.");
-        }
-        return ApiResponse<OrderResponseDto>.SuccessResult(MapToDto(order));
+        return order == null ? null : MapToDto(order);
     }
 
-    public async Task<OrderOperationResult<OrderResponseDto>> CancelOrderAsync(int orderId, int doctorId)
+    public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelOrderAsync(int orderId, int doctorId)
     {
         var orderLock = _orderLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
@@ -500,7 +489,7 @@ public class OrderServiceClass : IOrderService
                 return Failure<OrderResponseDto>(409, "Order was modified concurrently. Please refresh and try again.");
             }
 
-            return Success(MapToDto(order), "Order cancelled successfully, active payment attempts invalidated, and stock restored to inventory.");
+            return Success(MapToDto(order));
         }
         finally
         {
@@ -508,7 +497,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<OrderPaymentSyncResultDto>> ConfirmPaymentAsync(int orderId, string? transactionReference)
+    public async Task<(OrderPaymentSyncResultDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> ConfirmPaymentAsync(int orderId, string? transactionReference)
     {
         var orderLock = _orderLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
@@ -523,21 +512,18 @@ public class OrderServiceClass : IOrderService
             // Late payment confirmation after cancellation must NEVER reactivate the order
             if (string.Equals(order.OrderStatus, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
             {
-                return new OrderOperationResult<OrderPaymentSyncResultDto>(
-                    new ApiResponse<OrderPaymentSyncResultDto>
+                return (
+                    new OrderPaymentSyncResultDto
                     {
-                        Success = false,
-                        Message = $"Order {orderId} is already Cancelled and cannot be verified.",
-                        Data = new OrderPaymentSyncResultDto
-                        {
-                            OrderId = order.OrderId,
-                            OrderStatus = order.OrderStatus,
-                            PaymentStatus = order.PaymentStatus,
-                            WasCancelled = true,
-                            Message = "Order is cancelled; late payment must be reversed/refunded."
-                        }
+                        OrderId = order.OrderId,
+                        OrderStatus = order.OrderStatus,
+                        PaymentStatus = order.PaymentStatus,
+                        WasCancelled = true,
+                        Message = "Order is cancelled; late payment must be reversed/refunded."
                     },
-                    409);
+                    409,
+                    $"Order {orderId} is already Cancelled and cannot be verified.",
+                    null);
             }
 
             // Idempotent payment confirmation
@@ -552,7 +538,7 @@ public class OrderServiceClass : IOrderService
                     PaymentStatus = order.PaymentStatus,
                     WasCancelled = false,
                     Message = "Order payment was already confirmed (idempotent)."
-                }, "Order already verified.");
+                });
             }
 
             if (!string.Equals(order.OrderStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase))
@@ -583,7 +569,7 @@ public class OrderServiceClass : IOrderService
                 PaymentStatus = order.PaymentStatus,
                 WasCancelled = false,
                 Message = "Order verified and payment status updated to Successful."
-            }, "Order verified successfully.");
+            });
         }
         finally
         {
@@ -591,7 +577,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<OrderPaymentSyncResultDto>> SyncPaymentStatusAsync(int orderId, InternalPaymentStatusUpdateDto dto)
+    public async Task<(OrderPaymentSyncResultDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> SyncPaymentStatusAsync(int orderId, InternalPaymentStatusUpdateDto dto)
     {
         if (!string.Equals(dto.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(dto.PaymentStatus, PaymentStatuses.Failed, StringComparison.OrdinalIgnoreCase) &&
@@ -613,21 +599,18 @@ public class OrderServiceClass : IOrderService
 
             if (string.Equals(order.OrderStatus, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
             {
-                return new OrderOperationResult<OrderPaymentSyncResultDto>(
-                    new ApiResponse<OrderPaymentSyncResultDto>
+                return (
+                    new OrderPaymentSyncResultDto
                     {
-                        Success = false,
-                        Message = $"Order {orderId} is already Cancelled.",
-                        Data = new OrderPaymentSyncResultDto
-                        {
-                            OrderId = order.OrderId,
-                            OrderStatus = order.OrderStatus,
-                            PaymentStatus = order.PaymentStatus,
-                            WasCancelled = true,
-                            Message = "Order is cancelled."
-                        }
+                        OrderId = order.OrderId,
+                        OrderStatus = order.OrderStatus,
+                        PaymentStatus = order.PaymentStatus,
+                        WasCancelled = true,
+                        Message = "Order is cancelled."
                     },
-                    409);
+                    409,
+                    $"Order {orderId} is already Cancelled.",
+                    null);
             }
 
             if (string.Equals(order.OrderStatus, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase) ||
@@ -654,7 +637,7 @@ public class OrderServiceClass : IOrderService
                 PaymentStatus = order.PaymentStatus,
                 WasCancelled = false,
                 Message = $"Order PaymentStatus synchronized to {normalized}."
-            }, $"Order PaymentStatus updated to {normalized}.");
+            });
         }
         finally
         {
@@ -662,7 +645,7 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<OrderOperationResult<OrderResponseDto>> MarkOrderAsPickedUpAsync(int orderId)
+    public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> MarkOrderAsPickedUpAsync(int orderId)
     {
         var orderLock = _orderLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
@@ -683,7 +666,7 @@ public class OrderServiceClass : IOrderService
             order.OrderStatus = OrderStatuses.PickedUp;
             await _orderRepository.UpdateOrderAsync(order);
 
-            return Success(MapToDto(order), "Order moved to PickedUp section.");
+            return Success(MapToDto(order));
         }
         finally
         {
@@ -691,19 +674,18 @@ public class OrderServiceClass : IOrderService
         }
     }
 
-    public async Task<ApiResponse<IEnumerable<OrderResponseDto>>> GetPickedUpOrdersAsync()
+    public async Task<IEnumerable<OrderResponseDto>> GetPickedUpOrdersAsync()
     {
         var orders = await _orderRepository.GetOrdersByStatusAsync(OrderStatuses.PickedUp);
-        var dtos = orders.Select(MapToDto);
-        return ApiResponse<IEnumerable<OrderResponseDto>>.SuccessResult(dtos, "Picked up orders retrieved successfully.");
+        return orders.Select(MapToDto);
     }
 
-    public async Task<ApiResponse<ValidateOrderResultDto>> ValidateOrderAsync(int orderId)
+    public async Task<ValidateOrderResultDto?> ValidateOrderAsync(int orderId)
     {
         var order = await _orderRepository.GetOrderByIdAsync(orderId);
         if (order == null)
         {
-            return ApiResponse<ValidateOrderResultDto>.FailureResult($"Order {orderId} does not exist.");
+            return null;
         }
 
         bool hasItems = order.OrderItems.Any();
@@ -712,7 +694,7 @@ public class OrderServiceClass : IOrderService
         bool isPending = string.Equals(order.OrderStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase);
         bool isValid = hasItems && hasValidAmount && hasValidDoctor && isPending;
 
-        var result = new ValidateOrderResultDto
+        return new ValidateOrderResultDto
         {
             OrderId = order.OrderId,
             IsValid = isValid,
@@ -724,8 +706,6 @@ public class OrderServiceClass : IOrderService
                 ? "Order is valid and awaiting payment verification."
                 : $"Order cannot be processed. OrderStatus is '{order.OrderStatus}', PaymentStatus is '{order.PaymentStatus}', items: {order.OrderItems.Count}, total: {order.TotalAmount:F2}."
         };
-
-        return ApiResponse<ValidateOrderResultDto>.SuccessResult(result, result.Message);
     }
 
     private async Task<(DrugValidationDto? Drug, int StatusCode, string? ErrorMessage)> ValidateDrugForQuantityAsync(int drugId, int requiredQuantity)
@@ -749,11 +729,11 @@ public class OrderServiceClass : IOrderService
         return (drug, 200, null);
     }
 
-    private static OrderOperationResult<T> Success<T>(T data, string message) =>
-        new(ApiResponse<T>.SuccessResult(data, message), 200);
+    private static (T? Data, int StatusCode, string? ErrorMessage, List<string>? Errors) Success<T>(T data) =>
+        (data, 200, null, null);
 
-    private static OrderOperationResult<T> Failure<T>(int statusCode, string message, List<string>? errors = null) =>
-        new(ApiResponse<T>.FailureResult(message, errors), statusCode);
+    private static (T? Data, int StatusCode, string? ErrorMessage, List<string>? Errors) Failure<T>(int statusCode, string message, List<string>? errors = null) =>
+        (default, statusCode, message, errors);
 
     private static CartResponseDto MapCartToDto(Order cart)
     {
