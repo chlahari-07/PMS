@@ -21,6 +21,48 @@ public class DrugDto
 
 public static class DrugValidationHelper
 {
+    private static readonly HashSet<char> AllowedDrugPunctuation = new() { ' ', '-', '.', '(', ')', '/', '%', '+', ',' };
+
+    public static void ValidateDrugName(string? drugName, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(drugName))
+        {
+            errors.Add("Drug name is required.");
+            return;
+        }
+
+        var trimmed = drugName.Trim();
+        if (trimmed.Length < 2 || trimmed.Length > 150)
+        {
+            errors.Add("Drug name must be between 2 and 150 characters.");
+            return;
+        }
+
+        if (trimmed.Contains("  ", StringComparison.Ordinal))
+        {
+            errors.Add("Drug name must not contain multiple consecutive spaces.");
+        }
+
+        bool hasLetter = false;
+        foreach (char c in trimmed)
+        {
+            if (char.IsLetter(c))
+            {
+                hasLetter = true;
+            }
+            else if (!char.IsDigit(c) && !AllowedDrugPunctuation.Contains(c))
+            {
+                errors.Add("Drug name contains invalid special characters.");
+                break;
+            }
+        }
+
+        if (!hasLetter)
+        {
+            errors.Add("Drug name must contain meaningful alphabetic characters.");
+        }
+    }
+
     public static List<string> Validate(
         decimal price,
         int quantity,
@@ -50,19 +92,30 @@ public static class DrugValidationHelper
             errors.Add("Quantity must be strictly greater than MinimumStockQuantity.");
         }
 
-        if (manufacturingDate.Date > today)
+        if (manufacturingDate == default || manufacturingDate.Year < 1900)
+        {
+            errors.Add("Manufacturing date is invalid.");
+        }
+        else if (manufacturingDate.Date > today)
         {
             errors.Add("Manufacturing date cannot be in the future.");
         }
 
-        if (expiryDate.Date < today.AddDays(30))
+        if (expiryDate == default || expiryDate.Year < 1900)
         {
-            errors.Add("Expiry date must be at least 30 days after the current date.");
+            errors.Add("Expiry date is invalid.");
         }
-
-        if (manufacturingDate.Date >= expiryDate.Date)
+        else
         {
-            errors.Add("Manufacturing date must be earlier than ExpiryDate.");
+            if (expiryDate.Date < today.AddDays(30))
+            {
+                errors.Add("Expiry date must be at least 30 days after the current date.");
+            }
+
+            if (manufacturingDate != default && manufacturingDate.Year >= 1900 && manufacturingDate.Date >= expiryDate.Date)
+            {
+                errors.Add("Manufacturing date must be earlier than ExpiryDate.");
+            }
         }
 
         return errors;
@@ -99,7 +152,10 @@ public class CreateDrugDto : IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        foreach (var error in DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate))
+        var errors = new List<string>();
+        DrugValidationHelper.ValidateDrugName(DrugName, errors);
+        errors.AddRange(DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate));
+        foreach (var error in errors)
         {
             yield return new ValidationResult(error);
         }
@@ -108,7 +164,7 @@ public class CreateDrugDto : IValidatableObject
 
 public class UpdateDrugDto : IValidatableObject
 {
-    [Required]
+    [Required(ErrorMessage = "Drug name is required.")]
     [StringLength(150, MinimumLength = 2)]
     public string DrugName { get; set; } = string.Empty;
 
@@ -136,7 +192,10 @@ public class UpdateDrugDto : IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        foreach (var error in DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate))
+        var errors = new List<string>();
+        DrugValidationHelper.ValidateDrugName(DrugName, errors);
+        errors.AddRange(DrugValidationHelper.Validate(Price, Quantity, MinimumStockQuantity, ManufacturingDate, ExpiryDate));
+        foreach (var error in errors)
         {
             yield return new ValidationResult(error);
         }
@@ -152,14 +211,14 @@ public class SupplierDto
     public string Address { get; set; } = string.Empty;
 }
 
-public class CreateSupplierDto
+public class CreateSupplierDto : IValidatableObject
 {
     [Required(ErrorMessage = "Supplier name is required.")]
-    [StringLength(150, MinimumLength = 2)]
+    [StringLength(150, MinimumLength = 2, ErrorMessage = "Supplier name must be between 2 and 150 characters.")]
     public string SupplierName { get; set; } = string.Empty;
 
-    [Required]
-    [EmailAddress]
+    [Required(ErrorMessage = "Email is required.")]
+    [ValidEmailFormat]
     [StringLength(150)]
     public string Email { get; set; } = string.Empty;
 
@@ -167,9 +226,34 @@ public class CreateSupplierDto
     [ValidPhoneNumber]
     public string PhoneNumber { get; set; } = string.Empty;
 
-    [Required]
-    [StringLength(300)]
+    [Required(ErrorMessage = "Address is required.")]
+    [StringLength(300, MinimumLength = 5, ErrorMessage = "Address must be between 5 and 300 characters.")]
     public string Address { get; set; } = string.Empty;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (!string.IsNullOrWhiteSpace(SupplierName))
+        {
+            var trimmedName = SupplierName.Trim();
+            if (trimmedName.Length < 2 || trimmedName.Length > 150)
+            {
+                yield return new ValidationResult("Supplier name must be between 2 and 150 characters.");
+            }
+            else if (trimmedName.Contains("  ", StringComparison.Ordinal))
+            {
+                yield return new ValidationResult("Supplier name must not contain multiple consecutive spaces.");
+            }
+            else if (trimmedName.Any(c => c != ' ' && !char.IsLetter(c)))
+            {
+                yield return new ValidationResult("Supplier name must contain only alphabetic letters and spaces.");
+            }
+        }
+
+        if (Address != null && string.IsNullOrWhiteSpace(Address))
+        {
+            yield return new ValidationResult("Address cannot be empty or whitespace.");
+        }
+    }
 }
 
 public class UpdateSupplierDto : CreateSupplierDto
@@ -188,7 +272,7 @@ public class InventoryDto
     public DateTime SupplyDate { get; set; }
 }
 
-public class CreateInventoryStockDto
+public class CreateInventoryStockDto : IValidatableObject
 {
     [Required(ErrorMessage = "SupplierId is required.")]
     [Range(1, int.MaxValue, ErrorMessage = "SupplierId must be greater than zero.")]
@@ -207,6 +291,21 @@ public class CreateInventoryStockDto
     public int QuantitySupplied { get; set; }
 
     public DateTime? SupplyDate { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (SupplyDate.HasValue)
+        {
+            if (SupplyDate.Value == default || SupplyDate.Value.Year < 1900)
+            {
+                yield return new ValidationResult("Supply date is invalid.");
+            }
+            else if (SupplyDate.Value.Date > DateTime.UtcNow.Date)
+            {
+                yield return new ValidationResult("Supply date cannot be in the future.");
+            }
+        }
+    }
 }
 
 public class DeductStockItemDto

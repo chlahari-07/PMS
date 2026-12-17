@@ -184,11 +184,13 @@ public class OrdersController : ControllerBase
     [InternalOrAuthenticatedAuthorize]
     [HttpGet("{orderId:int}")]
     [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetOrderById(int orderId)
     {
+        if (orderId <= 0) return BadRequest(new { message = "Order ID must be greater than zero." });
         var order = await _orderService.GetOrderByIdAsync(orderId);
         if (order == null) return NotFound(new { message = $"Order with ID {orderId} not found." });
 
@@ -252,9 +254,11 @@ public class OrdersController : ControllerBase
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("{orderId:int}/validate")]
     [ProducesResponseType(typeof(ValidateOrderResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ValidateOrder(int orderId)
     {
+        if (orderId <= 0) return BadRequest(new { message = "Order ID must be greater than zero." });
         var result = await _orderService.ValidateOrderAsync(orderId);
         if (result == null) return NotFound(new { message = $"Order {orderId} does not exist." });
         return Ok(result);

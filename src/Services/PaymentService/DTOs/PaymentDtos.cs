@@ -9,11 +9,11 @@ public class SimulatePaymentRequest
     public int OrderId { get; set; }
 
     [Required]
-    [StringLength(20, MinimumLength = 1, ErrorMessage = "PaymentMethod must be between 1 and 20 characters.")]
+    [RegularExpression("^(?i:UPI|Card|Net Banking|Netbanking|Cash)$", ErrorMessage = "PaymentMethod must be one of: UPI, Card, Net Banking, Cash.")]
     public string PaymentMethod { get; set; } = "UPI";
 
     [Required]
-    [RegularExpression("^(Success|Failure)$", ErrorMessage = "Outcome must be either 'Success' or 'Failure'.")]
+    [RegularExpression("^(?i:Success|Failure)$", ErrorMessage = "Outcome must be either 'Success' or 'Failure'.")]
     public string Outcome { get; set; } = "Success";
 }
 
@@ -25,6 +25,15 @@ public class PaymentResponseDto
     public DateTime PaymentDate { get; set; }
     public string PaymentMethod { get; set; } = string.Empty;
     public string PaymentStatus { get; set; } = string.Empty;
+}
+
+public class PaymentStatusDto
+{
+    public int OrderId { get; set; }
+    public string PaymentStatus { get; set; } = string.Empty;
+    public string PaymentMethod { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public DateTime PaymentDate { get; set; }
 }
 
 public class OrderValidationResultDto

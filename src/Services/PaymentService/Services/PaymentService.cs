@@ -13,6 +13,7 @@ public interface IPaymentService
 {
     Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> SimulatePaymentAsync(SimulatePaymentRequest request, int callerUserId, string? callerRole);
     Task<(PaymentResponseDto? Data, int StatusCode, string? ErrorMessage)> GetPaymentByOrderIdAsync(int orderId, int? callerUserId = null, string? callerRole = null);
+    Task<(PaymentStatusDto? Data, int StatusCode, string? ErrorMessage)> GetPaymentStatusByOrderIdAsync(int orderId, int? callerUserId = null, string? callerRole = null);
     Task<(IEnumerable<PaymentResponseDto>? Data, int StatusCode, string? ErrorMessage)> GetMyPaymentsAsync(int doctorId);
     Task<IEnumerable<PaymentResponseDto>> GetAllPaymentsAsync();
     Task<(bool Success, int StatusCode, string? ErrorMessage)> CancelPaymentsForOrderInternalAsync(int orderId);
@@ -43,6 +44,16 @@ public class PaymentServiceClass : IPaymentService
         int callerUserId,
         string? callerRole)
     {
+        if (request == null)
+        {
+            return Failure<PaymentResponseDto>(400, "Payment request cannot be null.");
+        }
+
+        if (request.OrderId <= 0)
+        {
+            return Failure<PaymentResponseDto>(400, "OrderId must be greater than zero.");
+        }
+
         if (!_environment.IsDevelopment())
         {
             return Failure<PaymentResponseDto>(403,
@@ -54,12 +65,10 @@ public class PaymentServiceClass : IPaymentService
             return Failure<PaymentResponseDto>(400, outcomeError!);
         }
 
-        if (string.IsNullOrWhiteSpace(request.PaymentMethod) || request.PaymentMethod.Trim().Length > 20)
+        if (!TryParsePaymentMethod(request.PaymentMethod, out string paymentMethod, out string? methodError))
         {
-            return Failure<PaymentResponseDto>(400, "PaymentMethod is required and must be at most 20 characters.");
+            return Failure<PaymentResponseDto>(400, methodError!);
         }
-
-        string paymentMethod = request.PaymentMethod.Trim();
 
         var orderLock = _orderPaymentLocks.GetOrAdd(request.OrderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
@@ -201,6 +210,11 @@ public class PaymentServiceClass : IPaymentService
         int? callerUserId = null,
         string? callerRole = null)
     {
+        if (orderId <= 0)
+        {
+            return Failure<PaymentResponseDto>(400, "Order ID must be greater than zero.");
+        }
+
         if (string.Equals(callerRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase))
         {
             var lookup = await _orderServiceClient.GetOrderForValidationAsync(orderId);
@@ -231,6 +245,27 @@ public class PaymentServiceClass : IPaymentService
         }
 
         return (MapToDto(payment), 200, null);
+    }
+
+    public async Task<(PaymentStatusDto? Data, int StatusCode, string? ErrorMessage)> GetPaymentStatusByOrderIdAsync(
+        int orderId,
+        int? callerUserId = null,
+        string? callerRole = null)
+    {
+        var (payment, statusCode, errorMessage) = await GetPaymentByOrderIdAsync(orderId, callerUserId, callerRole);
+        if (payment == null)
+        {
+            return Failure<PaymentStatusDto>(statusCode, errorMessage ?? "Payment record not found.");
+        }
+
+        return (new PaymentStatusDto
+        {
+            OrderId = payment.OrderId,
+            PaymentStatus = payment.PaymentStatus,
+            PaymentMethod = payment.PaymentMethod,
+            Amount = payment.Amount,
+            PaymentDate = payment.PaymentDate
+        }, 200, null);
     }
 
     public async Task<(IEnumerable<PaymentResponseDto>? Data, int StatusCode, string? ErrorMessage)> GetMyPaymentsAsync(int doctorId)
@@ -320,6 +355,43 @@ public class PaymentServiceClass : IPaymentService
             _logger.LogWarning(ex, "Unique/concurrency conflict while saving payment for OrderId {OrderId}.", orderId);
             return null;
         }
+    }
+
+    private static bool TryParsePaymentMethod(string? method, out string paymentMethod, out string? error)
+    {
+        var trimmed = method?.Trim();
+        if (string.Equals(trimmed, "UPI", StringComparison.OrdinalIgnoreCase))
+        {
+            paymentMethod = "UPI";
+            error = null;
+            return true;
+        }
+
+        if (string.Equals(trimmed, "Card", StringComparison.OrdinalIgnoreCase))
+        {
+            paymentMethod = "Card";
+            error = null;
+            return true;
+        }
+
+        if (string.Equals(trimmed, "Net Banking", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "Netbanking", StringComparison.OrdinalIgnoreCase))
+        {
+            paymentMethod = "Net Banking";
+            error = null;
+            return true;
+        }
+
+        if (string.Equals(trimmed, "Cash", StringComparison.OrdinalIgnoreCase))
+        {
+            paymentMethod = "Cash";
+            error = null;
+            return true;
+        }
+
+        paymentMethod = string.Empty;
+        error = "PaymentMethod must be one of: UPI, Card, Net Banking, Cash.";
+        return false;
     }
 
     private static bool TryParseOutcome(string? outcome, out bool isSuccess, out string? error)

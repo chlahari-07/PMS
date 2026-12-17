@@ -170,9 +170,9 @@ public class SaleReportServiceClass : ISaleReportService
 
     public async Task<(IEnumerable<TopSellingDrugDto>? Data, int StatusCode, string? ErrorMessage)> GetTopSellingDrugsAsync(int top = 5)
     {
-        if (top <= 0)
+        if (top <= 0 || top > 100)
         {
-            return (null, 400, "The 'top' parameter must be greater than zero.");
+            return (null, 400, "The 'top' parameter must be between 1 and 100.");
         }
 
         var ordersResult = await _orderDataClient.GetAllOrdersAsync();
@@ -296,6 +296,40 @@ public class SaleReportServiceClass : ISaleReportService
         out DateTime? effectiveTo,
         out string? error)
     {
+        var today = DateTime.UtcNow.Date;
+
+        if (fromDate.HasValue && (fromDate.Value == default || fromDate.Value.Year < 1900 || fromDate.Value.Year > 2100))
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "Start date is invalid.";
+            return false;
+        }
+
+        if (toDate.HasValue && (toDate.Value == default || toDate.Value.Year < 1900 || toDate.Value.Year > 2100))
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "End date is invalid.";
+            return false;
+        }
+
+        if (fromDate.HasValue && fromDate.Value.Date > today)
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "Sales report start date cannot be in the future.";
+            return false;
+        }
+
+        if (toDate.HasValue && toDate.Value.Date > today)
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "Sales report end date cannot be in the future.";
+            return false;
+        }
+
         if (fromDate.HasValue && toDate.HasValue && fromDate.Value > toDate.Value)
         {
             effectiveFrom = null;
@@ -310,6 +344,15 @@ public class SaleReportServiceClass : ISaleReportService
                 ? toDate.Value.Date.AddDays(1).AddTicks(-1)
                 : toDate.Value)
             : null;
+
+        if (effectiveFrom.HasValue && effectiveTo.HasValue && (effectiveTo.Value.Date - effectiveFrom.Value.Date).TotalDays > 366 * 5)
+        {
+            effectiveFrom = null;
+            effectiveTo = null;
+            error = "Sales report date range cannot exceed 5 years.";
+            return false;
+        }
+
         error = null;
         return true;
     }

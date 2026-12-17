@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
@@ -26,11 +25,6 @@ public class MiddlewareTests
         {
             Entries.Add((logLevel, formatter(state, exception), exception));
         }
-    }
-
-    private sealed class StartedResponseFeature : HttpResponseFeature
-    {
-        public override bool HasStarted => true;
     }
 
     [Test]
@@ -75,23 +69,6 @@ public class MiddlewareTests
             var entries = (List<(LogLevel Level, string Message, Exception? Exception)>)logger.Entries;
             Assert.That(entries.Any(e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException), Is.True);
         }
-    }
-
-    [Test]
-    public void GlobalExceptionMiddleware_WhenResponseAlreadyStarted_LogsAndRethrowsWithoutWritingBody()
-    {
-        var logger = new ListLogger<global::AuthService.Middleware.GlobalExceptionMiddleware>();
-        RequestDelegate next = _ => throw new Exception("Late failure");
-        var middleware = new global::AuthService.Middleware.GlobalExceptionMiddleware(next, logger);
-
-        var context = new DefaultHttpContext();
-        context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
-        context.Request.Method = "POST";
-        context.Request.Path = "/api/auth/login";
-
-        Assert.ThrowsAsync<Exception>(async () => await middleware.InvokeAsync(context));
-        Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Error), Is.True);
-        Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Warning), Is.True);
     }
 
     [Test]

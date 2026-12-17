@@ -45,7 +45,7 @@ public static class DbInitializer
             {
                 Name = "System Administrator",
                 Email = "admin@pharmacy.com",
-                PhoneNumber = "+1234567890",
+                PhoneNumber = "9876543210",
                 PasswordHash = PasswordHasher.HashPassword("Admin@123"),
                 Role = UserRoles.Admin,
                 IsActive = true,
@@ -59,7 +59,7 @@ public static class DbInitializer
             {
                 Name = "Dr. Robert Smith",
                 Email = "doctor@pharmacy.com",
-                PhoneNumber = "+1987654321",
+                PhoneNumber = "9876543211",
                 PasswordHash = PasswordHasher.HashPassword("Doctor@123"),
                 Role = UserRoles.Doctor,
                 IsActive = true,

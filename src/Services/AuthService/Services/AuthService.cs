@@ -19,11 +19,6 @@ public interface IAuthService
 
 public class AuthService : IAuthService
 {
-    private static readonly Regex NameRegex = new(@"^[A-Za-z]{2,100}$", RegexOptions.Compiled);
-    private static readonly Regex AllowedEmailRegex = new(
-        @"^[A-Za-z0-9._%+-]+@(gmail\.com|outlook\.com|yahoo\.com)$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
     private readonly IUserRepository _userRepository;
     private readonly JwtSettings _jwtSettings;
 
@@ -35,27 +30,39 @@ public class AuthService : IAuthService
 
     public async Task<(AuthResponseDto? Data, string? ErrorMessage, List<string>? Errors)> RegisterAsync(RegisterDto dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.Name) || !NameRegex.IsMatch(dto.Name))
+        if (dto == null)
         {
-            return (null,
-                "Name must contain only English letters (A-Z, a-z) with length between 2 and 100 characters and no spaces, numbers, or special characters.",
-                null);
+            return (null, "Registration request cannot be null.", new List<string> { "Registration request cannot be null." });
         }
 
-        var email = dto.Email?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(email) || !AllowedEmailRegex.IsMatch(email))
+        var validationErrors = new List<string>();
+
+        if (!ValidPersonNameAttribute.IsValidPersonName(dto.Name, out var normalizedName, out var nameError))
         {
-            return (null,
-                "Email must be a valid address from gmail.com, outlook.com, or yahoo.com.",
-                null);
+            validationErrors.Add(nameError);
+        }
+
+        if (!ValidAllowedEmailAttribute.IsValidAllowedEmail(dto.Email, out var normalizedEmail, out var emailError))
+        {
+            validationErrors.Add(emailError);
         }
 
         if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
         {
-            return (null, phoneError, null);
+            validationErrors.Add(phoneError);
         }
 
-        if (await _userRepository.EmailExistsAsync(email))
+        if (!ValidPasswordAttribute.IsValidPassword(dto.Password, out var passwordError))
+        {
+            validationErrors.Add(passwordError);
+        }
+
+        if (validationErrors.Count > 0)
+        {
+            return (null, validationErrors[0], validationErrors);
+        }
+
+        if (await _userRepository.EmailExistsAsync(normalizedEmail))
         {
             return (null,
                 "A user with this email address already exists.",
@@ -64,8 +71,8 @@ public class AuthService : IAuthService
 
         var user = new User
         {
-            Name = dto.Name,
-            Email = email.ToLower(),
+            Name = normalizedName,
+            Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber.Trim(),
             PasswordHash = PasswordHasher.HashPassword(dto.Password),
             Role = UserRoles.Doctor,
@@ -107,6 +114,11 @@ public class AuthService : IAuthService
 
     public async Task<(AuthResponseDto? Data, string? ErrorMessage)> LoginAsync(LoginDto dto)
     {
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Password))
+        {
+            return (null, "Email and password are required.");
+        }
+
         var user = await _userRepository.GetByEmailAsync(dto.Email);
         if (user == null || !PasswordHasher.VerifyPassword(dto.Password, user.PasswordHash))
         {

@@ -35,9 +35,11 @@ public class DrugsController : ControllerBase
     /// </summary>
     [HttpGet("{id:int}")]
     [ProducesResponseType(typeof(DrugDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetDrugById(int id)
     {
+        if (id <= 0) return BadRequest(new { message = "Drug ID must be greater than zero." });
         var drug = await _drugService.GetDrugByIdAsync(id);
         if (drug == null) return NotFound(new { message = $"Drug with ID {id} was not found." });
         return Ok(drug);
@@ -96,6 +98,13 @@ public class DrugsController : ControllerBase
         var (data, errorMessage, validationErrors) = await _drugService.CreateDrugAsync(dto);
         if (data == null)
         {
+            if (errorMessage != null && errorMessage.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(validationErrors != null
+                    ? new { message = errorMessage, errors = validationErrors }
+                    : new { message = errorMessage });
+            }
+
             return BadRequest(validationErrors != null
                 ? new { message = errorMessage, errors = validationErrors }
                 : new { message = errorMessage });
@@ -114,6 +123,11 @@ public class DrugsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateDrug(int id, [FromBody] UpdateDrugDto dto)
     {
+        if (id <= 0)
+        {
+            return BadRequest(new { message = "Drug ID must be greater than zero." });
+        }
+
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
@@ -126,6 +140,13 @@ public class DrugsController : ControllerBase
             if (isNotFound)
             {
                 return NotFound(new { message = errorMessage });
+            }
+
+            if (errorMessage != null && errorMessage.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(validationErrors != null
+                    ? new { message = errorMessage, errors = validationErrors }
+                    : new { message = errorMessage });
             }
 
             return BadRequest(validationErrors != null
@@ -145,6 +166,7 @@ public class DrugsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteDrug(int id)
     {
+        if (id <= 0) return BadRequest(new { message = "Drug ID must be greater than zero." });
         var deleted = await _drugService.DeleteDrugAsync(id);
         if (!deleted) return NotFound(new { message = $"Drug with ID {id} was not found." });
         return Ok(true);
@@ -233,6 +255,7 @@ public class SuppliersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetSupplierById(int id)
     {
+        if (id <= 0) return BadRequest(new { message = "Supplier ID must be greater than zero." });
         var supplier = await _supplierService.GetSupplierByIdAsync(id);
         if (supplier == null) return NotFound(new { message = $"Supplier with ID {id} not found." });
         return Ok(supplier);
@@ -254,7 +277,14 @@ public class SuppliersController : ControllerBase
         }
 
         var (data, errorMessage) = await _supplierService.CreateSupplierAsync(dto);
-        if (data == null) return BadRequest(new { message = errorMessage });
+        if (data == null)
+        {
+            if (errorMessage != null && errorMessage.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = errorMessage });
+            }
+            return BadRequest(new { message = errorMessage });
+        }
         return CreatedAtAction(nameof(GetSupplierById), new { id = data.SupplierId }, data);
     }
 
@@ -268,6 +298,11 @@ public class SuppliersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSupplier(int id, [FromBody] UpdateSupplierDto dto)
     {
+        if (id <= 0)
+        {
+            return BadRequest(new { message = "Supplier ID must be greater than zero." });
+        }
+
         if (!ModelState.IsValid)
         {
             var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
@@ -277,9 +312,12 @@ public class SuppliersController : ControllerBase
         var (data, isNotFound, errorMessage) = await _supplierService.UpdateSupplierAsync(id, dto);
         if (data == null)
         {
-            return isNotFound
-                ? NotFound(new { message = errorMessage })
-                : BadRequest(new { message = errorMessage });
+            if (isNotFound) return NotFound(new { message = errorMessage });
+            if (errorMessage != null && errorMessage.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = errorMessage });
+            }
+            return BadRequest(new { message = errorMessage });
         }
         return Ok(data);
     }
@@ -293,6 +331,7 @@ public class SuppliersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteSupplier(int id)
     {
+        if (id <= 0) return BadRequest(new { message = "Supplier ID must be greater than zero." });
         var deleted = await _supplierService.DeleteSupplierAsync(id);
         if (!deleted) return NotFound(new { message = $"Supplier with ID {id} not found." });
         return Ok(true);
@@ -344,6 +383,7 @@ public class InventoryController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> GetInventoryById(int id)
     {
+        if (id <= 0) return BadRequest(new { message = "Inventory ID must be greater than zero." });
         try
         {
             var record = await _inventoryService.GetInventoryByIdAsync(id);

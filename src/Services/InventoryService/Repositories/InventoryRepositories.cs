@@ -18,6 +18,7 @@ public interface IDrugRepository
     Task ExecuteInTransactionAsync(Func<Task> action);
     Task<bool> DeleteAsync(int drugId);
     Task<bool> ExistsAsync(int drugId);
+    Task<bool> ExistsByNameAsync(string drugName, int? excludeDrugId = null);
     Task<decimal?> GetLatestPurchasePriceAsync(int drugId);
     Task<Dictionary<int, decimal>> GetLatestPurchasePricesAsync();
     Task<bool> TryDeductDrugStockAtomicAsync(int drugId, int quantity);
@@ -135,6 +136,14 @@ public class DrugRepository : IDrugRepository
         return await _context.Drugs.AnyAsync(d => d.DrugId == drugId);
     }
 
+    public async Task<bool> ExistsByNameAsync(string drugName, int? excludeDrugId = null)
+    {
+        var normalized = drugName.Trim().ToLower();
+        return await _context.Drugs.AnyAsync(d =>
+            d.DrugName.Trim().ToLower() == normalized &&
+            (!excludeDrugId.HasValue || d.DrugId != excludeDrugId.Value));
+    }
+
     public async Task<decimal?> GetLatestPurchasePriceAsync(int drugId)
     {
         return await _context.Inventories
@@ -238,6 +247,7 @@ public interface ISupplierRepository
     Task UpdateAsync(Supplier supplier);
     Task<bool> DeleteAsync(int supplierId);
     Task<bool> ExistsAsync(int supplierId);
+    Task<bool> ExistsByNameOrEmailAsync(string supplierName, string email, int? excludeSupplierId = null);
 }
 
 public class SupplierRepository : ISupplierRepository
@@ -285,6 +295,15 @@ public class SupplierRepository : ISupplierRepository
     public async Task<bool> ExistsAsync(int supplierId)
     {
         return await _context.Suppliers.AnyAsync(s => s.SupplierId == supplierId);
+    }
+
+    public async Task<bool> ExistsByNameOrEmailAsync(string supplierName, string email, int? excludeSupplierId = null)
+    {
+        var normalizedName = supplierName.Trim().ToLower();
+        var normalizedEmail = email.Trim().ToLower();
+        return await _context.Suppliers.AnyAsync(s =>
+            (!excludeSupplierId.HasValue || s.SupplierId != excludeSupplierId.Value) &&
+            (s.SupplierName.Trim().ToLower() == normalizedName || s.Email.Trim().ToLower() == normalizedEmail));
     }
 }
 

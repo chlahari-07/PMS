@@ -56,13 +56,41 @@ public class PaymentsController : ControllerBase
     [Authorize]
     [HttpGet("order/{orderId:int}")]
     [ProducesResponseType(typeof(PaymentResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetPaymentByOrderId(int orderId)
     {
+        if (orderId <= 0)
+        {
+            return BadRequest(new { message = "Order ID must be greater than zero." });
+        }
+
         var (userId, role) = ExtractCallerIdentity();
         var (data, statusCode, errorMessage) = await _paymentService.GetPaymentByOrderIdAsync(orderId, userId, role);
+        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
+    }
+
+    /// <summary>
+    /// Check payment status for an order (Owning Doctor or Admin)
+    /// </summary>
+    [Authorize]
+    [HttpGet("order/{orderId:int}/status")]
+    [ProducesResponseType(typeof(PaymentStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> GetPaymentStatusByOrderId(int orderId)
+    {
+        if (orderId <= 0)
+        {
+            return BadRequest(new { message = "Order ID must be greater than zero." });
+        }
+
+        var (userId, role) = ExtractCallerIdentity();
+        var (data, statusCode, errorMessage) = await _paymentService.GetPaymentStatusByOrderIdAsync(orderId, userId, role);
         return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
 

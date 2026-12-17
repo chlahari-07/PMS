@@ -58,7 +58,7 @@ public class PaymentServiceTests
         var wrongDoctor = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
             OrderId = 11,
-            PaymentMethod = "CreditCard",
+            PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 99, callerRole: UserRoles.Doctor);
         Assert.That(wrongDoctor.StatusCode, Is.EqualTo(403));
@@ -67,7 +67,7 @@ public class PaymentServiceTests
         var success = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
             OrderId = 11,
-            PaymentMethod = "CreditCard",
+            PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(success.Data, Is.Not.Null);
@@ -143,12 +143,12 @@ public class PaymentServiceTests
         var retry = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
             OrderId = 12,
-            PaymentMethod = "CreditCard",
+            PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(retry.StatusCode, Is.EqualTo(200));
         Assert.That(retry.Data!.PaymentId, Is.EqualTo(originalPaymentId));
-        Assert.That(retry.Data.PaymentMethod, Is.EqualTo("CreditCard"));
+        Assert.That(retry.Data.PaymentMethod, Is.EqualTo("Card"));
         Assert.That(retry.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
         Assert.That(await context.Payments.CountAsync(), Is.EqualTo(1));
 
@@ -226,5 +226,50 @@ public class PaymentServiceTests
 
         var cancelPaid = await service.CancelPaymentsForOrderInternalAsync(21);
         Assert.That(cancelPaid.StatusCode, Is.EqualTo(409));
+    }
+
+    [Test]
+    public async Task SimulatePayment_ValidatesPaymentMethodAndOutcome_IgnoreCase()
+    {
+        static bool IsValidRequest(string method, string outcome)
+        {
+            var req = new SimulatePaymentRequest
+            {
+                OrderId = 1,
+                PaymentMethod = method,
+                Outcome = outcome
+            };
+            var results = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
+            return System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                req,
+                new System.ComponentModel.DataAnnotations.ValidationContext(req),
+                results,
+                validateAllProperties: true);
+        }
+
+        Assert.That(IsValidRequest("UPI", "success"), Is.True);
+        Assert.That(IsValidRequest("Net Banking", "failure"), Is.True);
+        Assert.That(IsValidRequest("Netbanking", "failure"), Is.True);
+        Assert.That(IsValidRequest("card", "SUCCESS"), Is.True);
+        Assert.That(IsValidRequest("Card", "Failure"), Is.True);
+        Assert.That(IsValidRequest("Cash", "success"), Is.True);
+        Assert.That(IsValidRequest("upi", "Success"), Is.True);
+
+        Assert.That(IsValidRequest("CreditCard", "success"), Is.False);
+        Assert.That(IsValidRequest("Bitcoin", "success"), Is.False);
+        Assert.That(IsValidRequest("UPI", "Pending"), Is.False);
+
+        using var context = CreateDbContext();
+        var repo = new PaymentRepository(context);
+        var orderClient = new Mock<IOrderServiceClient>();
+        var service = CreateService(repo, orderClient.Object);
+
+        var invalidMethod = await service.SimulatePaymentAsync(new SimulatePaymentRequest
+        {
+            OrderId = 1,
+            PaymentMethod = "Bitcoin",
+            Outcome = "success"
+        }, callerUserId: 2, callerRole: UserRoles.Doctor);
+        Assert.That(invalidMethod.StatusCode, Is.EqualTo(400));
     }
 }

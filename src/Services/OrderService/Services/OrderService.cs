@@ -53,9 +53,19 @@ public class OrderServiceClass : IOrderService
 
     public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> AddToCartAsync(int doctorId, AddToCartDto dto)
     {
+        if (dto == null)
+        {
+            return Failure<CartResponseDto>(400, "Cart item request cannot be null.");
+        }
+
         if (dto.DrugId <= 0 || dto.Quantity <= 0)
         {
             return Failure<CartResponseDto>(400, "DrugId and Quantity must both be strictly greater than zero.");
+        }
+
+        if (dto.Quantity > 1000)
+        {
+            return Failure<CartResponseDto>(400, "Quantity per medicine cannot exceed 1000.");
         }
 
         var cartLock = _cartLocks.GetOrAdd(doctorId, _ => new SemaphoreSlim(1, 1));
@@ -65,6 +75,11 @@ public class OrderServiceClass : IOrderService
             var cart = await _orderRepository.GetCartByDoctorIdAsync(doctorId);
             int existingQuantity = cart?.OrderItems.FirstOrDefault(i => i.DrugId == dto.DrugId)?.Quantity ?? 0;
             int totalDesiredQuantity = existingQuantity + dto.Quantity;
+
+            if (totalDesiredQuantity > 1000)
+            {
+                return Failure<CartResponseDto>(400, "Total quantity for a single medicine in cart cannot exceed 1000.");
+            }
 
             var (drug, errorStatus, errorMsg) = await ValidateDrugForQuantityAsync(dto.DrugId, totalDesiredQuantity);
             if (drug == null)
@@ -150,9 +165,24 @@ public class OrderServiceClass : IOrderService
 
     public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> UpdateCartItemAsync(int doctorId, int itemId, UpdateCartItemDto dto)
     {
+        if (dto == null)
+        {
+            return Failure<CartResponseDto>(400, "Update request cannot be null.");
+        }
+
+        if (itemId <= 0)
+        {
+            return Failure<CartResponseDto>(400, "Cart item ID must be greater than zero.");
+        }
+
         if (dto.Quantity <= 0)
         {
             return Failure<CartResponseDto>(400, "Quantity must be greater than zero.");
+        }
+
+        if (dto.Quantity > 1000)
+        {
+            return Failure<CartResponseDto>(400, "Quantity per medicine cannot exceed 1000.");
         }
 
         var existingCartItem = await _orderRepository.GetCartItemByIdAsync(itemId);
@@ -177,9 +207,18 @@ public class OrderServiceClass : IOrderService
                 return Failure<CartResponseDto>(404, $"Cart item with ID {itemId} was not found.");
             }
 
+            var (drug, errorStatus, errorMsg) = await ValidateDrugForQuantityAsync(item.DrugId, dto.Quantity);
+            if (drug == null)
+            {
+                return Failure<CartResponseDto>(errorStatus, errorMsg!);
+            }
+
             item.Quantity = dto.Quantity;
+            item.DrugName = drug.DrugName;
+            item.UnitPrice = drug.Price;
+            item.UnitCost = drug.LatestPurchasePrice;
             cart.OrderDate = DateTime.UtcNow;
-            cart.TotalAmount = cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice);
+            cart.TotalAmount = Math.Round(cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice), 2, MidpointRounding.AwayFromZero);
             await _orderRepository.UpdateOrderAsync(cart);
 
             return Success(MapCartToDto(cart));
@@ -192,6 +231,22 @@ public class OrderServiceClass : IOrderService
 
     public async Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> RemoveCartItemAsync(int doctorId, int itemId)
     {
+        if (itemId <= 0)
+        {
+            return Failure<CartResponseDto>(400, "Cart item ID must be greater than zero.");
+        }
+
+        var existingCartItem = await _orderRepository.GetCartItemByIdAsync(itemId);
+        if (existingCartItem == null || existingCartItem.Order == null)
+        {
+            return Failure<CartResponseDto>(404, $"Cart item with ID {itemId} was not found in your cart.");
+        }
+
+        if (existingCartItem.Order.DoctorID != doctorId)
+        {
+            return Failure<CartResponseDto>(403, "Access denied: You can only remove items from your own cart.");
+        }
+
         var cartLock = _cartLocks.GetOrAdd(doctorId, _ => new SemaphoreSlim(1, 1));
         await cartLock.WaitAsync();
         try
@@ -206,7 +261,7 @@ public class OrderServiceClass : IOrderService
             cart.OrderItems.Remove(item);
             await _orderRepository.DeleteOrderItemsAsync(new[] { item });
             cart.OrderDate = DateTime.UtcNow;
-            cart.TotalAmount = cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice);
+            cart.TotalAmount = Math.Round(cart.OrderItems.Sum(i => i.Quantity * i.UnitPrice), 2, MidpointRounding.AwayFromZero);
             await _orderRepository.UpdateOrderAsync(cart);
 
             return Success(MapCartToDto(cart));
@@ -264,6 +319,11 @@ public class OrderServiceClass : IOrderService
             var validatedOrderItems = new List<OrderItem>();
             foreach (var item in groupedItems)
             {
+                if (item.Quantity <= 0 || item.Quantity > 1000)
+                {
+                    return Failure<OrderResponseDto>(400, $"Quantity for Drug ID {item.DrugId} must be between 1 and 1000.");
+                }
+
                 var (drug, errorStatus, errorMsg) = await ValidateDrugForQuantityAsync(item.DrugId, item.Quantity);
                 if (drug == null)
                 {
@@ -281,7 +341,10 @@ public class OrderServiceClass : IOrderService
                 });
             }
 
-            decimal totalAmount = validatedOrderItems.Sum(i => i.Quantity * i.UnitPrice);
+            decimal totalAmount = Math.Round(
+                validatedOrderItems.Sum(i => Math.Round(i.Quantity * i.UnitPrice, 2, MidpointRounding.AwayFromZero)),
+                2,
+                MidpointRounding.AwayFromZero);
             if (totalAmount <= 0)
             {
                 return Failure<OrderResponseDto>(400, "Calculated order total must be greater than zero.");
@@ -395,6 +458,11 @@ public class OrderServiceClass : IOrderService
 
     public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelOrderAsync(int orderId, int doctorId)
     {
+        if (orderId <= 0)
+        {
+            return Failure<OrderResponseDto>(400, "Order ID must be greater than zero.");
+        }
+
         var orderLock = _orderLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
         try
@@ -647,6 +715,11 @@ public class OrderServiceClass : IOrderService
 
     public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> MarkOrderAsPickedUpAsync(int orderId)
     {
+        if (orderId <= 0)
+        {
+            return Failure<OrderResponseDto>(400, "Order ID must be greater than zero.");
+        }
+
         var orderLock = _orderLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
         try
@@ -659,7 +732,7 @@ public class OrderServiceClass : IOrderService
 
             if (!string.Equals(order.OrderStatus, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase))
             {
-                return Failure<OrderResponseDto>(400,
+                return Failure<OrderResponseDto>(409,
                     $"Order must be Verified before marking as PickedUp. Current OrderStatus: '{order.OrderStatus}'.");
             }
 

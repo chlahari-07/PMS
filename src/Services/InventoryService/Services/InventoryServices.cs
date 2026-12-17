@@ -70,24 +70,35 @@ public class DrugService : IDrugService
 
     public async Task<(DrugDto? Data, string? ErrorMessage, List<string>? Errors)> CreateDrugAsync(CreateDrugDto dto)
     {
-        var validationErrors = DrugValidationHelper.Validate(
+        if (dto == null)
+        {
+            return (null, "Drug request cannot be null.", null);
+        }
+
+        var validationErrors = new List<string>();
+        DrugValidationHelper.ValidateDrugName(dto.DrugName, validationErrors);
+        validationErrors.AddRange(DrugValidationHelper.Validate(
             dto.Price,
             dto.Quantity,
             dto.MinimumStockQuantity,
             dto.ManufacturingDate,
-            dto.ExpiryDate);
+            dto.ExpiryDate));
         if (validationErrors.Count > 0)
         {
             return (null, validationErrors[0], validationErrors);
         }
 
         var drugName = dto.DrugName.Trim();
+        if (await _drugRepository.ExistsByNameAsync(drugName))
+        {
+            return (null, $"A drug with the name '{drugName}' already exists.", new List<string> { "Duplicate drug name is not allowed." });
+        }
 
         var drug = new Drug
         {
             DrugName = drugName,
             Description = dto.Description?.Trim(),
-            Price = dto.Price,
+            Price = Math.Round(dto.Price, 2, MidpointRounding.AwayFromZero),
             ManufacturingDate = dto.ManufacturingDate,
             ExpiryDate = dto.ExpiryDate,
             Quantity = dto.Quantity,
@@ -103,28 +114,51 @@ public class DrugService : IDrugService
 
     public async Task<(DrugDto? Data, bool IsNotFound, string? ErrorMessage, List<string>? Errors)> UpdateDrugAsync(int drugId, UpdateDrugDto dto)
     {
+        if (drugId <= 0)
+        {
+            return (null, false, "Drug ID must be greater than zero.", null);
+        }
+
+        if (dto == null)
+        {
+            return (null, false, "Drug update request cannot be null.", null);
+        }
+
         var drug = await _drugRepository.GetByIdAsync(drugId);
         if (drug == null)
         {
             return (null, true, $"Drug with ID {drugId} was not found.", null);
         }
 
-        var validationErrors = DrugValidationHelper.Validate(
+        var validationErrors = new List<string>();
+        DrugValidationHelper.ValidateDrugName(dto.DrugName, validationErrors);
+        validationErrors.AddRange(DrugValidationHelper.Validate(
             dto.Price,
             dto.Quantity,
             dto.MinimumStockQuantity,
             dto.ManufacturingDate,
-            dto.ExpiryDate);
+            dto.ExpiryDate));
         if (validationErrors.Count > 0)
         {
             return (null, false, validationErrors[0], validationErrors);
         }
 
         var drugName = dto.DrugName.Trim();
+        if (await _drugRepository.ExistsByNameAsync(drugName, excludeDrugId: drugId))
+        {
+            return (null, false, $"A drug with the name '{drugName}' already exists.", new List<string> { "Duplicate drug name is not allowed." });
+        }
+
+        var latestPurchasePrice = await _drugRepository.GetLatestPurchasePriceAsync(drugId);
+        if (latestPurchasePrice.HasValue && dto.Price < latestPurchasePrice.Value)
+        {
+            var priceError = $"Selling price ({dto.Price:F2}) cannot be lower than the latest purchase price ({latestPurchasePrice.Value:F2}).";
+            return (null, false, priceError, new List<string> { priceError });
+        }
 
         drug.DrugName = drugName;
         drug.Description = dto.Description?.Trim();
-        drug.Price = dto.Price;
+        drug.Price = Math.Round(dto.Price, 2, MidpointRounding.AwayFromZero);
         drug.ManufacturingDate = dto.ManufacturingDate;
         drug.ExpiryDate = dto.ExpiryDate;
         drug.Quantity = dto.Quantity;
@@ -133,7 +167,7 @@ public class DrugService : IDrugService
         drug.UpdatedDate = DateTime.UtcNow;
 
         await _drugRepository.UpdateAsync(drug);
-        return (MapToDto(drug), false, null, null);
+        return (MapToDto(drug, latestPurchasePrice), false, null, null);
     }
 
     public async Task<bool> DeleteDrugAsync(int drugId)
@@ -369,17 +403,22 @@ public class SupplierService : ISupplierService
 
     public async Task<(SupplierDto? Data, string? ErrorMessage)> CreateSupplierAsync(CreateSupplierDto dto)
     {
-        if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
+        if (!TryValidateSupplierInput(dto, out var normalizedName, out var normalizedEmail, out var normalizedAddress, out var error))
         {
-            return (null, phoneError);
+            return (null, error);
+        }
+
+        if (await _supplierRepository.ExistsByNameOrEmailAsync(normalizedName, normalizedEmail))
+        {
+            return (null, "A supplier with this name or email already exists.");
         }
 
         var supplier = new Supplier
         {
-            SupplierName = dto.SupplierName.Trim(),
-            Email = dto.Email.Trim().ToLower(),
+            SupplierName = normalizedName,
+            Email = normalizedEmail,
             PhoneNumber = dto.PhoneNumber.Trim(),
-            Address = dto.Address.Trim()
+            Address = normalizedAddress
         };
 
         var created = await _supplierRepository.AddAsync(supplier);
@@ -388,24 +427,100 @@ public class SupplierService : ISupplierService
 
     public async Task<(SupplierDto? Data, bool IsNotFound, string? ErrorMessage)> UpdateSupplierAsync(int supplierId, UpdateSupplierDto dto)
     {
+        if (supplierId <= 0)
+        {
+            return (null, false, "Supplier ID must be greater than zero.");
+        }
+
         var supplier = await _supplierRepository.GetByIdAsync(supplierId);
         if (supplier == null)
         {
             return (null, true, $"Supplier with ID {supplierId} not found.");
         }
 
-        if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
+        if (!TryValidateSupplierInput(dto, out var normalizedName, out var normalizedEmail, out var normalizedAddress, out var error))
         {
-            return (null, false, phoneError);
+            return (null, false, error);
         }
 
-        supplier.SupplierName = dto.SupplierName.Trim();
-        supplier.Email = dto.Email.Trim().ToLower();
+        if (await _supplierRepository.ExistsByNameOrEmailAsync(normalizedName, normalizedEmail, excludeSupplierId: supplierId))
+        {
+            return (null, false, "A supplier with this name or email already exists.");
+        }
+
+        supplier.SupplierName = normalizedName;
+        supplier.Email = normalizedEmail;
         supplier.PhoneNumber = dto.PhoneNumber.Trim();
-        supplier.Address = dto.Address.Trim();
+        supplier.Address = normalizedAddress;
 
         await _supplierRepository.UpdateAsync(supplier);
         return (MapToDto(supplier), false, null);
+    }
+
+    private static bool TryValidateSupplierInput(
+        CreateSupplierDto? dto,
+        out string normalizedName,
+        out string normalizedEmail,
+        out string normalizedAddress,
+        out string error)
+    {
+        normalizedName = string.Empty;
+        normalizedEmail = string.Empty;
+        normalizedAddress = string.Empty;
+
+        if (dto == null)
+        {
+            error = "Supplier request cannot be null.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.SupplierName))
+        {
+            error = "Supplier name is required.";
+            return false;
+        }
+
+        normalizedName = dto.SupplierName.Trim();
+        if (normalizedName.Length < 2 || normalizedName.Length > 150)
+        {
+            error = "Supplier name must be between 2 and 150 characters.";
+            return false;
+        }
+
+        if (normalizedName.Contains("  ", StringComparison.Ordinal) ||
+            normalizedName.Any(c => c != ' ' && !char.IsLetter(c)))
+        {
+            error = "Supplier name must contain only alphabetic letters and single spaces.";
+            return false;
+        }
+
+        if (!ValidEmailFormatAttribute.IsValidStrictEmail(dto.Email, out normalizedEmail, out var emailError))
+        {
+            error = emailError;
+            return false;
+        }
+
+        if (!ValidPhoneNumberAttribute.IsValidPhoneNumber(dto.PhoneNumber, out var phoneError))
+        {
+            error = phoneError;
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Address))
+        {
+            error = "Address is required.";
+            return false;
+        }
+
+        normalizedAddress = dto.Address.Trim();
+        if (normalizedAddress.Length < 5 || normalizedAddress.Length > 300)
+        {
+            error = "Address must be between 5 and 300 characters.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
     }
 
     public async Task<bool> DeleteSupplierAsync(int supplierId)
@@ -479,6 +594,11 @@ public class InventoryServiceClass : IInventoryService
 
     public async Task<(InventoryDto? Data, bool IsNotFound, string? ErrorMessage)> AddInventoryStockAsync(CreateInventoryStockDto dto)
     {
+        if (dto == null)
+        {
+            return (null, false, "Inventory stock request cannot be null.");
+        }
+
         if (dto.SupplierId <= 0)
         {
             return (null, false, "SupplierId must be greater than zero.");
@@ -499,6 +619,26 @@ public class InventoryServiceClass : IInventoryService
             return (null, false, "QuantitySupplied must be greater than zero.");
         }
 
+        DateTime supplyDate;
+        if (dto.SupplyDate.HasValue)
+        {
+            if (dto.SupplyDate.Value == default || dto.SupplyDate.Value.Year < 1900)
+            {
+                return (null, false, "Supply date is invalid.");
+            }
+
+            if (dto.SupplyDate.Value.Date > DateTime.UtcNow.Date)
+            {
+                return (null, false, "Supply date cannot be in the future.");
+            }
+
+            supplyDate = dto.SupplyDate.Value;
+        }
+        else
+        {
+            supplyDate = DateTime.UtcNow;
+        }
+
         var supplier = await _supplierRepository.GetByIdAsync(dto.SupplierId);
         if (supplier == null)
         {
@@ -515,10 +655,6 @@ public class InventoryServiceClass : IInventoryService
         {
             return (null, false, "Resulting stock quantity exceeds maximum allowed limit.");
         }
-
-        var supplyDate = dto.SupplyDate.HasValue && dto.SupplyDate.Value != default
-            ? dto.SupplyDate.Value
-            : DateTime.UtcNow;
 
         var inventory = new Inventory
         {

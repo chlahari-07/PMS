@@ -59,9 +59,9 @@ public class AuthServiceTests
 
         var reg = await authService.RegisterAsync(new RegisterDto
         {
-            Name = "JaneDoe",
+            Name = "Jane Doe",
             Email = "Jane.Doe@Gmail.com",
-            PhoneNumber = " +1555000111 ",
+            PhoneNumber = "9876500001",
             Password = "Password@123"
         });
         Assert.That(reg.Data, Is.Not.Null);
@@ -73,7 +73,7 @@ public class AuthServiceTests
         {
             Name = "Jane",
             Email = "jane.doe@gmail.com",
-            PhoneNumber = "+1555000111",
+            PhoneNumber = "9876500002",
             Password = "Password@123"
         });
         Assert.That(dup.Data, Is.Null);
@@ -128,29 +128,31 @@ public class AuthServiceTests
         static bool IsValid(RegisterDto dto) =>
             Validator.TryValidateObject(dto, new ValidationContext(dto), new List<ValidationResult>(), validateAllProperties: true);
 
-        // Valid cases across all 3 permitted email domains and valid names/phones
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.True);
-        Assert.That(IsValid(new RegisterDto { Name = "Chikoti", Email = "doctor@OUTLOOK.COM", PhoneNumber = "+123456789", Password = "Password@123" }), Is.True);
-        Assert.That(IsValid(new RegisterDto { Name = "AdminUser", Email = "admin@gmail.com", PhoneNumber = "  +1234567890123  ", Password = "Password@123" }), Is.True);
-        Assert.That(IsValid(new RegisterDto { Name = "TestUser", Email = "user@yahoo.com", PhoneNumber = "12345678901234", Password = "Password@123" }), Is.True);
+        // Valid cases across all 5 permitted email domains, multi-word names, and Indian mobile numbers
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "Chikoti Lahari", Email = "doctor@OUTLOOK.COM", PhoneNumber = "8765432109", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "Sai Kumar", Email = "admin@pharmacy.com", PhoneNumber = "7654321098", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "Test User", Email = "user@yahoo.com", PhoneNumber = "6123456789", Password = "Password@123" }), Is.True);
+        Assert.That(IsValid(new RegisterDto { Name = "Employee Name", Email = "employee@capgemini.com", PhoneNumber = "9123456789", Password = "Password@123" }), Is.True);
 
         // Invalid names
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari123", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari@", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari Chikoti", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "A", Email = "lahari@gmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari123", Email = "lahari@gmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari@", Email = "lahari@gmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "La", Email = "lahari@gmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Sai   Kumar", Email = "lahari@gmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
 
         // Invalid email domains (including lookalike)
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@hotmail.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@example.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@gmail.com.fake.com", PhoneNumber = "1234567890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@hotmail.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@example.com", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "user@gmail.com.fake", PhoneNumber = "9876543210", Password = "Password@123" }), Is.False);
 
-        // Invalid phone numbers (9 chars, 15 chars, letters, special chars)
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123456789", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123456789012345", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "+12345678901234", Password = "Password@123" }), Is.False);
+        // Invalid phone numbers (9 digits, 11 digits, starts with <6, country code, letters, special chars)
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "987654321", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "98765432101", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "5123456789", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "+919876543210", Password = "Password@123" }), Is.False);
         Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "12345abc90", Password = "Password@123" }), Is.False);
-        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "123-456-7890", Password = "Password@123" }), Is.False);
+        Assert.That(IsValid(new RegisterDto { Name = "Lahari", Email = "lahari@gmail.com", PhoneNumber = "987-654-3210", Password = "Password@123" }), Is.False);
     }
 
     [Test]

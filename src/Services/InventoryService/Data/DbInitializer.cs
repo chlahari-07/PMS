@@ -42,14 +42,14 @@ public static class DbInitializer
                 {
                     SupplierName = "Apex Pharma Logistics",
                     Email = "contact@apexpharma.com",
-                    PhoneNumber = "+1555123456",
+                    PhoneNumber = "9876543212",
                     Address = "100 Medical Boulevard, Suite 400, Chicago, IL"
                 },
                 new Supplier
                 {
                     SupplierName = "BioCare Health Supplies",
                     Email = "sales@biocare.com",
-                    PhoneNumber = "+1555987654",
+                    PhoneNumber = "9876543213",
                     Address = "742 Healthcare Parkway, Boston, MA"
                 }
             };

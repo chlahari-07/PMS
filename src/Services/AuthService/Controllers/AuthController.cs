@@ -24,6 +24,7 @@ public class AuthController : ControllerBase
     [HttpPost("register")]
     [ProducesResponseType(typeof(AuthResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Register([FromBody] RegisterDto dto)
     {
         if (!ModelState.IsValid)
@@ -35,6 +36,13 @@ public class AuthController : ControllerBase
         var (data, errorMessage, errorsList) = await _authService.RegisterAsync(dto);
         if (data == null)
         {
+            if (errorMessage != null && errorMessage.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(errorsList != null
+                    ? new { message = errorMessage, errors = errorsList }
+                    : new { message = errorMessage });
+            }
+
             return BadRequest(errorsList != null
                 ? new { message = errorMessage, errors = errorsList }
                 : new { message = errorMessage });
@@ -105,6 +113,11 @@ public class AuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ValidateDoctor(int doctorId)
     {
+        if (doctorId <= 0)
+        {
+            return BadRequest(new { message = "Doctor ID must be greater than zero." });
+        }
+
         var (found, isValidRole, message) = await _authService.ValidateUserRoleAsync(doctorId, UserRoles.Doctor);
         if (!found)
         {
@@ -120,9 +133,15 @@ public class AuthController : ControllerBase
     [Authorize(Roles = UserRoles.Admin)]
     [HttpGet("users/{userId:int}")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetUserById(int userId)
     {
+        if (userId <= 0)
+        {
+            return BadRequest(new { message = "User ID must be greater than zero." });
+        }
+
         var user = await _authService.GetUserByIdAsync(userId);
         if (user == null)
         {
