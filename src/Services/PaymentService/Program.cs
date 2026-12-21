@@ -47,19 +47,18 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "ConnectionStrings:DefaultConnection is missing. Please configure a valid SQL Server connection string.");
+}
+
 builder.Services.AddDbContext<PaymentDbContext>(options =>
 {
-    if (!string.IsNullOrEmpty(connectionString))
+    options.UseSqlServer(connectionString, sqlOptions =>
     {
-        options.UseSqlServer(connectionString, sqlOptions =>
-        {
-            sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        });
-    }
-    else
-    {
-        options.UseInMemoryDatabase("Pharmacy_PaymentDB");
-    }
+        sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+    });
 });
 
 builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
@@ -73,7 +72,7 @@ var orderServiceUrl = builder.Configuration["ServiceUrls:OrderService"] ?? "http
 builder.Services.AddHttpClient<IOrderServiceClient, OrderServiceClient>(client =>
 {
     client.BaseAddress = new Uri(orderServiceUrl);
-    client.Timeout = TimeSpan.FromSeconds(10);
+    client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 var app = builder.Build();
@@ -100,16 +99,20 @@ using (var scope = app.Services.CreateScope())
 app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+if (app.Environment.IsDevelopment())
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Payment Service API (SIMULATED) v1");
-    c.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Payment Service API (SIMULATED) v1");
+        c.RoutePrefix = "swagger";
+    });
+}
 
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health", () => Results.Ok(new { status = "Healthy", service = "PaymentService" })).ExcludeFromDescription();
 app.MapControllers();
 
 app.Run();

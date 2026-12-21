@@ -39,6 +39,19 @@ public class PaymentServiceTests
         var repo = new PaymentRepository(context);
         var orderClient = new Mock<IOrderServiceClient>();
 
+        orderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto
+            {
+                OrderId = 11,
+                DoctorID = 2,
+                TotalAmount = 100.00m,
+                OrderStatus = OrderStatuses.Pending,
+                PaymentStatus = PaymentStatuses.Pending
+            }, null));
+
+        orderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(99, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderLookupResult(false, true, false, null, "No pending unpaid order found for doctor 99."));
+
         orderClient.Setup(c => c.GetOrderForValidationAsync(11, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto
             {
@@ -54,32 +67,30 @@ public class PaymentServiceTests
 
         var service = CreateService(repo, orderClient.Object);
 
-        // Wrong doctor -> 403
-        var wrongDoctor = await service.SimulatePaymentAsync(new SimulatePaymentRequest
+        // Doctor with no pending order -> 404
+        var noPendingOrder = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 11,
             PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 99, callerRole: UserRoles.Doctor);
-        Assert.That(wrongDoctor.StatusCode, Is.EqualTo(403));
+        Assert.That(noPendingOrder.StatusCode, Is.EqualTo(404));
 
         // Valid payment -> uses OrderService's TotalAmount (100.00), returns 6-property DTO, PaymentStatus = Successful
         var success = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 11,
             PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(success.Data, Is.Not.Null);
         Assert.That(success.StatusCode, Is.EqualTo(200));
-        Assert.That(success.Data!.Amount, Is.EqualTo(100.00m));
+        Assert.That(success.Data!.OrderId, Is.EqualTo(11));
+        Assert.That(success.Data.Amount, Is.EqualTo(100.00m));
         Assert.That(success.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Successful));
         orderClient.Verify(c => c.ConfirmOrderPaymentAsync(11, It.IsAny<CancellationToken>()), Times.Once);
 
         // Duplicate successful payment -> 409 Conflict, no second Payment record
         var duplicate = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 11,
             PaymentMethod = "UPI",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
@@ -109,7 +120,7 @@ public class PaymentServiceTests
         var repo = new PaymentRepository(context);
         var orderClient = new Mock<IOrderServiceClient>();
 
-        orderClient.Setup(c => c.GetOrderForValidationAsync(12, It.IsAny<CancellationToken>()))
+        orderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto
             {
                 OrderId = 12,
@@ -130,7 +141,6 @@ public class PaymentServiceTests
         // 1. Simulate failure -> creates 1 Payment row with PaymentStatus = Failed
         var failed = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 12,
             PaymentMethod = "UPI",
             Outcome = "Failure"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
@@ -142,7 +152,6 @@ public class PaymentServiceTests
         // 2. Retry with different method & Success -> updates the SAME PaymentId (no duplicate row)
         var retry = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 12,
             PaymentMethod = "Card",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
@@ -153,7 +162,7 @@ public class PaymentServiceTests
         Assert.That(await context.Payments.CountAsync(), Is.EqualTo(1));
 
         // 3. Cancelled order cannot be paid or reactivated
-        orderClient.Setup(c => c.GetOrderForValidationAsync(13, It.IsAny<CancellationToken>()))
+        orderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto
             {
                 OrderId = 13,
@@ -165,14 +174,13 @@ public class PaymentServiceTests
 
         var cancelledOrderPay = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 13,
             PaymentMethod = "UPI",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
         Assert.That(cancelledOrderPay.StatusCode, Is.EqualTo(409));
 
         // 4. Concurrent late success when OrderService confirms order was just cancelled -> marks Payment Cancelled (not Successful)
-        orderClient.Setup(c => c.GetOrderForValidationAsync(14, It.IsAny<CancellationToken>()))
+        orderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto
             {
                 OrderId = 14,
@@ -187,7 +195,6 @@ public class PaymentServiceTests
 
         var lateSuccess = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 14,
             PaymentMethod = "UPI",
             Outcome = "Success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);
@@ -235,7 +242,6 @@ public class PaymentServiceTests
         {
             var req = new SimulatePaymentRequest
             {
-                OrderId = 1,
                 PaymentMethod = method,
                 Outcome = outcome
             };
@@ -266,7 +272,6 @@ public class PaymentServiceTests
 
         var invalidMethod = await service.SimulatePaymentAsync(new SimulatePaymentRequest
         {
-            OrderId = 1,
             PaymentMethod = "Bitcoin",
             Outcome = "success"
         }, callerUserId: 2, callerRole: UserRoles.Doctor);

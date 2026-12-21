@@ -5,10 +5,6 @@ namespace PaymentService.DTOs;
 public class SimulatePaymentRequest
 {
     [Required]
-    [Range(1, int.MaxValue, ErrorMessage = "OrderId must be greater than zero.")]
-    public int OrderId { get; set; }
-
-    [Required]
     [RegularExpression("^(?i:UPI|Card|Net Banking|Netbanking|Cash)$", ErrorMessage = "PaymentMethod must be one of: UPI, Card, Net Banking, Cash.")]
     public string PaymentMethod { get; set; } = "UPI";
 

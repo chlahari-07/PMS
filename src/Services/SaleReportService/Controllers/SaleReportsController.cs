@@ -65,17 +65,4 @@ public class SaleReportsController : ControllerBase
         var (data, statusCode, errorMessage) = await _saleReportService.GetTopSellingDrugsAsync(top);
         return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
     }
-
-    /// <summary>
-    /// Pending Payments Report: View all pending payment records without date filtering (Admin only)
-    /// </summary>
-    [Authorize(Roles = UserRoles.Admin)]
-    [HttpGet("/api/payments/pending")]
-    [ProducesResponseType(typeof(PendingPaymentsReportDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> GetPendingPayments()
-    {
-        var (data, statusCode, errorMessage) = await _saleReportService.GetPendingPaymentsAsync();
-        return data != null ? Ok(data) : StatusCode(statusCode, new { message = errorMessage });
-    }
 }

@@ -31,6 +31,7 @@ public record OrderVerificationResult(
 
 public interface IOrderServiceClient
 {
+    Task<OrderLookupResult> GetCurrentPendingOrderForDoctorAsync(int doctorId, CancellationToken cancellationToken = default);
     Task<OrderLookupResult> GetOrderForValidationAsync(int orderId, CancellationToken cancellationToken = default);
     Task<DoctorOrderIdsResult> GetOrderIdsForDoctorAsync(int doctorId, CancellationToken cancellationToken = default);
     Task<OrderVerificationResult> ConfirmOrderPaymentAsync(int orderId, CancellationToken cancellationToken = default);
@@ -55,6 +56,40 @@ public class OrderServiceClient : IOrderServiceClient
         if (!string.IsNullOrEmpty(_internalKey) && !_httpClient.DefaultRequestHeaders.Contains(InternalServiceConstants.HeaderName))
         {
             _httpClient.DefaultRequestHeaders.Add(InternalServiceConstants.HeaderName, _internalKey);
+        }
+    }
+
+    public async Task<OrderLookupResult> GetCurrentPendingOrderForDoctorAsync(int doctorId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _httpClient.GetAsync($"/api/orders/internal/doctor/{doctorId}/current-pending", cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new OrderLookupResult(false, true, false, null, $"No pending unpaid order found for doctor {doctorId}.");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                _logger.LogWarning("OrderService returned status {StatusCode} for current pending order of doctor {DoctorId}. Body: {Body}",
+                    response.StatusCode, doctorId, body);
+                return new OrderLookupResult(false, false, true, null,
+                    $"OrderService returned HTTP {(int)response.StatusCode} while retrieving current pending order.");
+            }
+
+            var order = await response.Content.ReadFromJsonAsync<OrderValidationResultDto>(cancellationToken: cancellationToken);
+            if (order == null)
+            {
+                return new OrderLookupResult(false, true, false, null, $"No pending unpaid order found for doctor {doctorId}.");
+            }
+
+            return new OrderLookupResult(true, false, false, order, null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to contact OrderService to retrieve current pending order for doctor {DoctorId}.", doctorId);
+            return new OrderLookupResult(false, false, true, null, "OrderService is currently unavailable.");
         }
     }
 

@@ -348,4 +348,94 @@ public class OrderServiceTests
         var okBody = okRes!.Value as CartResponseDto;
         Assert.That(okBody!.TotalAmount, Is.EqualTo(45.00m)); // (3 * 10) + (1 * 15)
     }
+
+    [Test]
+    public async Task CurrentPendingWorkflow_BlocksSecondUnpaidCheckout_KeepsOrderPendingOnFailure_AndCancelsWithoutOrderId()
+    {
+        using var context = CreateDbContext();
+        var repo = new OrderRepository(context);
+        var inventoryClient = new Mock<IInventoryServiceClient>();
+        var paymentClient = CreateDefaultPaymentClientMock();
+
+        inventoryClient.Setup(c => c.GetDrugDetailsAsync(1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DrugValidationDto
+            {
+                DrugId = 1,
+                DrugName = "Paracetamol 500mg",
+                Price = 10.00m,
+                LatestPurchasePrice = 5.00m,
+                Quantity = 50,
+                IsAvailable = true,
+                ExpiryDate = DateTime.UtcNow.AddMonths(6)
+            });
+        inventoryClient.Setup(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InterServiceDeductStockResult
+            {
+                Success = true,
+                DrugCosts = new List<InterServiceDeductedDrugCost>
+                {
+                    new() { DrugId = 1, Quantity = 2, TotalCost = 10.00m, UnitCost = 5.00m, HasUnknownCost = false }
+                }
+            });
+        inventoryClient.Setup(c => c.ReleaseStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var service = new OrderServiceClass(repo, inventoryClient.Object, paymentClient.Object, NullLogger<OrderServiceClass>.Instance);
+
+        // No pending order initially -> 404
+        Assert.That((await service.GetCurrentPendingOrderAsync(2)).StatusCode, Is.EqualTo(404));
+        Assert.That((await service.CancelCurrentPendingOrderAsync(2)).StatusCode, Is.EqualTo(404));
+
+        // 1. Checkout first order
+        await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 2 });
+        var firstCheckout = await service.CheckoutAsync(2);
+        Assert.That(firstCheckout.StatusCode, Is.EqualTo(201));
+        var firstOrderId = firstCheckout.Data!.OrderId;
+
+        // 2. Second checkout while first order is still unpaid Pending -> 409 Conflict
+        await service.AddToCartAsync(2, new AddToCartDto { DrugId = 1, Quantity = 1 });
+        var secondCheckout = await service.CheckoutAsync(2);
+        Assert.That(secondCheckout.StatusCode, Is.EqualTo(409));
+        Assert.That(secondCheckout.Data, Is.Null);
+        inventoryClient.Verify(c => c.DeductStockWithCostsAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // 3. Failed payment keeps order Pending and does NOT restore stock
+        var failedSync = await service.SyncPaymentStatusAsync(firstOrderId, new InternalPaymentStatusUpdateDto { PaymentStatus = PaymentStatuses.Failed });
+        Assert.That(failedSync.StatusCode, Is.EqualTo(200));
+        inventoryClient.Verify(c => c.ReleaseStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        var currentPending = await service.GetCurrentPendingOrderAsync(2);
+        Assert.That(currentPending.StatusCode, Is.EqualTo(200));
+        Assert.That(currentPending.Data!.OrderId, Is.EqualTo(firstOrderId));
+        Assert.That(currentPending.Data.OrderStatus, Is.EqualTo(OrderStatuses.Pending));
+        Assert.That(currentPending.Data.PaymentStatus, Is.EqualTo(PaymentStatuses.Failed));
+
+        // 4. Cancel current pending order via controller without OrderId -> 200, stock restored once
+        var controller = new OrdersController(service)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, "2"),
+                        new Claim(ClaimTypes.Role, UserRoles.Doctor)
+                    }, "Bearer"))
+                }
+            }
+        };
+
+        var cancelRes = await controller.CancelCurrentPendingOrder() as ObjectResult;
+        Assert.That(cancelRes?.StatusCode, Is.EqualTo(200));
+        var cancelledDto = cancelRes!.Value as OrderResponseDto;
+        Assert.That(cancelledDto!.OrderId, Is.EqualTo(firstOrderId));
+        Assert.That(cancelledDto.OrderStatus, Is.EqualTo(OrderStatuses.Cancelled));
+        Assert.That(cancelledDto.PaymentStatus, Is.EqualTo(PaymentStatuses.Cancelled));
+        inventoryClient.Verify(c => c.ReleaseStockAsync(It.IsAny<InterServiceDeductStockRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // 5. After cancellation, doctor can checkout again
+        var retryCheckout = await service.CheckoutAsync(2);
+        Assert.That(retryCheckout.StatusCode, Is.EqualTo(201));
+    }
 }

@@ -17,10 +17,12 @@ public interface IOrderService
     Task<(CartResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> ClearCartAsync(int doctorId);
 
     Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CheckoutAsync(int doctorId);
+    Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> GetCurrentPendingOrderAsync(int doctorId);
     Task<IEnumerable<OrderResponseDto>> GetMyOrdersAsync(int doctorId);
     Task<IEnumerable<OrderResponseDto>> GetAllOrdersAsync();
     Task<OrderResponseDto?> GetOrderByIdAsync(int orderId);
 
+    Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelCurrentPendingOrderAsync(int doctorId);
     Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelOrderAsync(int orderId, int doctorId);
     Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> MarkOrderAsPickedUpAsync(int orderId);
     Task<IEnumerable<OrderResponseDto>> GetPickedUpOrdersAsync();
@@ -311,6 +313,13 @@ public class OrderServiceClass : IOrderService
                 return Failure<OrderResponseDto>(400, "Cannot checkout with an empty cart. Please add medicines to your cart first.");
             }
 
+            var existingPendingOrder = await _orderRepository.GetCurrentPendingOrderByDoctorIdAsync(doctorId);
+            if (existingPendingOrder != null)
+            {
+                return Failure<OrderResponseDto>(409,
+                    $"You already have an unpaid Pending order (Order #{existingPendingOrder.OrderId}). Please complete payment or cancel it before checking out a new order.");
+            }
+
             var groupedItems = cart.OrderItems
                 .GroupBy(i => i.DrugId)
                 .Select(g => new { DrugId = g.Key, Quantity = g.Sum(x => x.Quantity) })
@@ -438,6 +447,22 @@ public class OrderServiceClass : IOrderService
         }
     }
 
+    public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> GetCurrentPendingOrderAsync(int doctorId)
+    {
+        if (doctorId <= 0)
+        {
+            return Failure<OrderResponseDto>(400, "Doctor ID must be greater than zero.");
+        }
+
+        var order = await _orderRepository.GetCurrentPendingOrderByDoctorIdAsync(doctorId);
+        if (order == null)
+        {
+            return Failure<OrderResponseDto>(404, "No current unpaid Pending order found for this doctor.");
+        }
+
+        return Success(MapToDto(order));
+    }
+
     public async Task<IEnumerable<OrderResponseDto>> GetMyOrdersAsync(int doctorId)
     {
         var orders = await _orderRepository.GetOrdersByDoctorIdAsync(doctorId);
@@ -454,6 +479,22 @@ public class OrderServiceClass : IOrderService
     {
         var order = await _orderRepository.GetOrderByIdAsync(orderId);
         return order == null ? null : MapToDto(order);
+    }
+
+    public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelCurrentPendingOrderAsync(int doctorId)
+    {
+        if (doctorId <= 0)
+        {
+            return Failure<OrderResponseDto>(400, "Doctor ID must be greater than zero.");
+        }
+
+        var order = await _orderRepository.GetCurrentPendingOrderByDoctorIdAsync(doctorId);
+        if (order == null)
+        {
+            return Failure<OrderResponseDto>(404, "No current unpaid Pending order found to cancel.");
+        }
+
+        return await CancelOrderAsync(order.OrderId, doctorId);
     }
 
     public async Task<(OrderResponseDto? Data, int StatusCode, string? ErrorMessage, List<string>? Errors)> CancelOrderAsync(int orderId, int doctorId)

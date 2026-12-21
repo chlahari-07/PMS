@@ -11,7 +11,6 @@ public interface ISaleReportService
     Task<(SalesReportSummaryDto? Data, int StatusCode, string? ErrorMessage)> GetSalesReportAsync(DateTime? fromDate = null, DateTime? toDate = null);
     Task<((byte[] FileBytes, string FileName, string ContentType)? Data, int StatusCode, string? ErrorMessage)> DownloadReportAsync(string format = "csv");
     Task<(IEnumerable<TopSellingDrugDto>? Data, int StatusCode, string? ErrorMessage)> GetTopSellingDrugsAsync(int top = 5);
-    Task<(PendingPaymentsReportDto? Data, int StatusCode, string? ErrorMessage)> GetPendingPaymentsAsync();
 }
 
 public class SaleReportServiceClass : ISaleReportService
@@ -205,88 +204,6 @@ public class SaleReportServiceClass : ISaleReportService
             .ToList();
 
         return (ranked, 200, null);
-    }
-
-    public async Task<(PendingPaymentsReportDto? Data, int StatusCode, string? ErrorMessage)> GetPendingPaymentsAsync()
-    {
-        var ordersResult = await _orderDataClient.GetAllOrdersAsync();
-        if (!ordersResult.IsSuccess || ordersResult.Data == null)
-        {
-            return (null, 503,
-                $"Unable to retrieve pending payments: {ordersResult.ErrorMessage ?? "OrderService is unavailable."}");
-        }
-
-        var paymentsResult = await _paymentDataClient.GetAllPaymentsAsync();
-        if (!paymentsResult.IsSuccess || paymentsResult.Data == null)
-        {
-            return (null, 503,
-                $"Unable to retrieve pending payments: {paymentsResult.ErrorMessage ?? "PaymentService is unavailable."}");
-        }
-
-        var paymentsByOrderId = paymentsResult.Data
-            .GroupBy(p => p.OrderId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.OrderByDescending(x => x.PaymentDate).ThenByDescending(x => x.PaymentId).First());
-
-        var allOrders = ordersResult.Data
-            .OrderByDescending(o => o.OrderDate)
-            .ThenByDescending(o => o.OrderId)
-            .ToList();
-
-        var pendingPayments = new List<PendingPaymentItemDto>();
-
-        foreach (var order in allOrders)
-        {
-            bool isOrderCancelled = string.Equals(order.OrderStatus, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase);
-            if (isOrderCancelled)
-            {
-                continue;
-            }
-
-            if (paymentsByOrderId.TryGetValue(order.OrderId, out var payment))
-            {
-                if (string.Equals(payment.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase))
-                {
-                    pendingPayments.Add(new PendingPaymentItemDto
-                    {
-                        OrderId = order.OrderId,
-                        DoctorId = order.DoctorID,
-                        OrderDate = order.OrderDate,
-                        OrderAmount = order.TotalAmount,
-                        PaymentStatus = PaymentStatuses.Pending,
-                        PaymentMethod = payment.PaymentMethod
-                    });
-                }
-            }
-            else if (string.Equals(order.OrderStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(order.PaymentStatus, PaymentStatuses.Pending, StringComparison.OrdinalIgnoreCase))
-            {
-                pendingPayments.Add(new PendingPaymentItemDto
-                {
-                    OrderId = order.OrderId,
-                    DoctorId = order.DoctorID,
-                    OrderDate = order.OrderDate,
-                    OrderAmount = order.TotalAmount,
-                    PaymentStatus = PaymentStatuses.Pending,
-                    PaymentMethod = "Not Initiated"
-                });
-            }
-        }
-
-        var report = new PendingPaymentsReportDto
-        {
-            FromDate = null,
-            ToDate = null,
-            TotalPendingPayments = pendingPayments.Count,
-            TotalPendingAmount = Math.Round(pendingPayments.Sum(p => p.OrderAmount), 2),
-            PendingPayments = pendingPayments,
-            TotalFailedPayments = 0,
-            TotalFailedAmount = 0m,
-            FailedPayments = new List<PendingPaymentItemDto>()
-        };
-
-        return (report, 200, null);
     }
 
     private static bool TryNormalizeDateRange(

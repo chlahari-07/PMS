@@ -38,28 +38,6 @@ public class SalesReportSummaryDto
     public List<string> Warnings { get; set; } = new();
 }
 
-public class PendingPaymentItemDto
-{
-    public int OrderId { get; set; }
-    public int DoctorId { get; set; }
-    public DateTime OrderDate { get; set; }
-    public decimal OrderAmount { get; set; }
-    public string PaymentStatus { get; set; } = string.Empty;
-    public string PaymentMethod { get; set; } = string.Empty;
-}
-
-public class PendingPaymentsReportDto
-{
-    public DateTime? FromDate { get; set; }
-    public DateTime? ToDate { get; set; }
-    public int TotalPendingPayments { get; set; }
-    public decimal TotalPendingAmount { get; set; }
-    public List<PendingPaymentItemDto> PendingPayments { get; set; } = new();
-    public int TotalFailedPayments { get; set; }
-    public decimal TotalFailedAmount { get; set; }
-    public List<PendingPaymentItemDto> FailedPayments { get; set; } = new();
-}
-
 public class InterServicePaymentDto
 {
     public int PaymentId { get; set; }

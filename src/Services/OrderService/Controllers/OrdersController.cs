@@ -160,6 +160,26 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
+    /// Retrieve the logged-in doctor's current unpaid Pending order (Doctor only)
+    /// </summary>
+    [Authorize(Roles = UserRoles.Doctor)]
+    [HttpGet("current-pending")]
+    [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetCurrentPendingOrder()
+    {
+        int doctorId = ExtractDoctorId();
+        if (doctorId <= 0)
+        {
+            return Unauthorized(new { message = "Unauthorized doctor token." });
+        }
+
+        var (data, statusCode, errorMessage, errors) = await _orderService.GetCurrentPendingOrderAsync(doctorId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
+    }
+
+    /// <summary>
     /// Retrieve all orders belonging to the logged-in doctor (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
@@ -225,18 +245,17 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Cancel an eligible Pending order (Owning Doctor only)
+    /// Cancel the logged-in doctor's current unpaid Pending order (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
-    [HttpPut("{orderId:int}/cancel")]
+    [HttpPut("current-pending/cancel")]
     [ProducesResponseType(typeof(OrderResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> CancelOrder(int orderId)
+    public async Task<IActionResult> CancelCurrentPendingOrder()
     {
         int doctorId = ExtractDoctorId();
         if (doctorId <= 0)
@@ -244,7 +263,7 @@ public class OrdersController : ControllerBase
             return Unauthorized(new { message = "Unauthorized doctor token." });
         }
 
-        var (data, statusCode, errorMessage, errors) = await _orderService.CancelOrderAsync(orderId, doctorId);
+        var (data, statusCode, errorMessage, errors) = await _orderService.CancelCurrentPendingOrderAsync(doctorId);
         return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
@@ -288,6 +307,19 @@ public class OrdersController : ControllerBase
     {
         var orders = await _orderService.GetPickedUpOrdersAsync();
         return Ok(orders);
+    }
+
+    /// <summary>
+    /// Internal backend-only endpoint to retrieve a doctor's current unpaid Pending order (PaymentService -> OrderService).
+    /// Hidden from public Swagger UI and blocked for frontend JWT callers.
+    /// </summary>
+    [InternalOnlyAuthorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    [HttpGet("internal/doctor/{doctorId:int}/current-pending")]
+    public async Task<IActionResult> GetCurrentPendingOrderInternal(int doctorId)
+    {
+        var (data, statusCode, errorMessage, errors) = await _orderService.GetCurrentPendingOrderAsync(doctorId);
+        return data != null ? Ok(data) : BuildErrorResult(statusCode, errorMessage, errors);
     }
 
     /// <summary>

@@ -253,16 +253,18 @@ public class NegativeValidationTests
         var payService = new PaymentServiceClass(payRepo, payOrderClient.Object, new TestHostEnvironment { EnvironmentName = Environments.Development }, NullLogger<PaymentServiceClass>.Instance);
 
         Assert.That((await payService.SimulatePaymentAsync(null!, 2, UserRoles.Doctor)).StatusCode, Is.EqualTo(400));
-        payOrderClient.Setup(c => c.GetOrderForValidationAsync(503, It.IsAny<CancellationToken>()))
+        payOrderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(false, false, true, null, "Unavailable"));
-        Assert.That((await payService.SimulatePaymentAsync(new SimulatePaymentRequest { OrderId = 503, PaymentMethod = "Cash", Outcome = "Success" }, 2, UserRoles.Doctor)).StatusCode, Is.EqualTo(503));
+        Assert.That((await payService.SimulatePaymentAsync(new SimulatePaymentRequest { PaymentMethod = "Cash", Outcome = "Success" }, 2, UserRoles.Doctor)).StatusCode, Is.EqualTo(503));
 
+        payOrderClient.Setup(c => c.GetCurrentPendingOrderForDoctorAsync(2, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto { OrderId = 15, DoctorID = 2, TotalAmount = 99.50m, OrderStatus = OrderStatuses.Pending, PaymentStatus = PaymentStatuses.Pending }, null));
         payOrderClient.Setup(c => c.GetOrderForValidationAsync(15, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderLookupResult(true, false, false, new OrderValidationResultDto { OrderId = 15, DoctorID = 2, TotalAmount = 99.50m, OrderStatus = OrderStatuses.Pending, PaymentStatus = PaymentStatuses.Pending }, null));
         payOrderClient.Setup(c => c.ConfirmOrderPaymentAsync(15, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderVerificationResult(true, false, false, null));
 
-        var cashPay = await payService.SimulatePaymentAsync(new SimulatePaymentRequest { OrderId = 15, PaymentMethod = "Cash", Outcome = "Success" }, 2, UserRoles.Doctor);
+        var cashPay = await payService.SimulatePaymentAsync(new SimulatePaymentRequest { PaymentMethod = "Cash", Outcome = "Success" }, 2, UserRoles.Doctor);
         Assert.That(cashPay.StatusCode, Is.EqualTo(200));
         Assert.That(cashPay.Data!.PaymentMethod, Is.EqualTo("Cash"));
 

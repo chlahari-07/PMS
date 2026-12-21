@@ -49,9 +49,9 @@ public class PaymentServiceClass : IPaymentService
             return Failure<PaymentResponseDto>(400, "Payment request cannot be null.");
         }
 
-        if (request.OrderId <= 0)
+        if (callerUserId <= 0)
         {
-            return Failure<PaymentResponseDto>(400, "OrderId must be greater than zero.");
+            return Failure<PaymentResponseDto>(401, "Doctor ID could not be identified from authentication token.");
         }
 
         if (!_environment.IsDevelopment())
@@ -70,24 +70,25 @@ public class PaymentServiceClass : IPaymentService
             return Failure<PaymentResponseDto>(400, methodError!);
         }
 
-        var orderLock = _orderPaymentLocks.GetOrAdd(request.OrderId, _ => new SemaphoreSlim(1, 1));
+        // 1. Identify the doctor's current unpaid Pending order from OrderService
+        var lookup = await _orderServiceClient.GetCurrentPendingOrderForDoctorAsync(callerUserId);
+        if (lookup.IsServiceUnavailable)
+        {
+            return Failure<PaymentResponseDto>(503, lookup.ErrorMessage ?? "OrderService is currently unavailable.");
+        }
+
+        if (lookup.IsNotFound || lookup.Order == null)
+        {
+            return Failure<PaymentResponseDto>(404, lookup.ErrorMessage ?? "No pending unpaid order found for your account. Please checkout a cart first.");
+        }
+
+        var order = lookup.Order;
+        int orderId = order.OrderId;
+
+        var orderLock = _orderPaymentLocks.GetOrAdd(orderId, _ => new SemaphoreSlim(1, 1));
         await orderLock.WaitAsync();
         try
         {
-            // 1. Validate order and retrieve authoritative amount & ownership from OrderService
-            var lookup = await _orderServiceClient.GetOrderForValidationAsync(request.OrderId);
-            if (lookup.IsServiceUnavailable)
-            {
-                return Failure<PaymentResponseDto>(503, lookup.ErrorMessage ?? "OrderService is currently unavailable.");
-            }
-
-            if (lookup.IsNotFound || lookup.Order == null)
-            {
-                return Failure<PaymentResponseDto>(404, lookup.ErrorMessage ?? $"Order {request.OrderId} was not found.");
-            }
-
-            var order = lookup.Order;
-
             if (string.Equals(callerRole, UserRoles.Doctor, StringComparison.OrdinalIgnoreCase) &&
                 order.DoctorID != callerUserId)
             {
@@ -97,14 +98,14 @@ public class PaymentServiceClass : IPaymentService
             if (string.Equals(order.OrderStatus, OrderStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure<PaymentResponseDto>(409,
-                    $"Order {request.OrderId} is Cancelled. A cancelled order cannot be paid or reactivated.");
+                    $"Order {orderId} is Cancelled. A cancelled order cannot be paid or reactivated.");
             }
 
             if (string.Equals(order.OrderStatus, OrderStatuses.Verified, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(order.OrderStatus, OrderStatuses.PickedUp, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure<PaymentResponseDto>(409,
-                    $"Order {request.OrderId} is already {order.OrderStatus} and paid.");
+                    $"Order {orderId} is already {order.OrderStatus} and paid.");
             }
 
             if (!string.Equals(order.OrderStatus, OrderStatuses.Pending, StringComparison.OrdinalIgnoreCase))
@@ -119,17 +120,17 @@ public class PaymentServiceClass : IPaymentService
             }
 
             // 2. Check existing 1:1 Payment record for this OrderId (supports retry without duplicate rows)
-            var existing = await _paymentRepository.GetByOrderIdAsync(request.OrderId);
+            var existing = await _paymentRepository.GetByOrderIdAsync(orderId);
             if (existing != null && string.Equals(existing.PaymentStatus, PaymentStatuses.Successful, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure<PaymentResponseDto>(409,
-                    $"Payment for Order {request.OrderId} has already succeeded. Duplicate successful payments are not allowed.");
+                    $"Payment for Order {orderId} has already succeeded. Duplicate successful payments are not allowed.");
             }
 
             if (existing != null && string.Equals(existing.PaymentStatus, PaymentStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure<PaymentResponseDto>(409,
-                    $"Payment for Order {request.OrderId} has been cancelled.");
+                    $"Payment for Order {orderId} has been cancelled.");
             }
 
             // 3. Handle Failure outcome (create or update the single Payment record)
@@ -137,21 +138,21 @@ public class PaymentServiceClass : IPaymentService
             {
                 var failedPayment = await UpsertPaymentAsync(
                     existing,
-                    request.OrderId,
+                    orderId,
                     order.TotalAmount,
                     paymentMethod,
                     PaymentStatuses.Failed);
 
                 if (failedPayment == null)
                 {
-                    return Failure<PaymentResponseDto>(409, $"Concurrent payment update conflict for Order {request.OrderId}.");
+                    return Failure<PaymentResponseDto>(409, $"Concurrent payment update conflict for Order {orderId}.");
                 }
 
-                var failSync = await _orderServiceClient.SyncPaymentStatusAsync(request.OrderId, PaymentStatuses.Failed);
+                var failSync = await _orderServiceClient.SyncPaymentStatusAsync(orderId, PaymentStatuses.Failed);
                 if (!failSync.IsSuccess)
                 {
                     _logger.LogWarning("OrderService failed-payment sync for Order {OrderId} returned: {Msg}",
-                        request.OrderId, failSync.ErrorMessage);
+                        orderId, failSync.ErrorMessage);
                 }
 
                 return (MapToDto(failedPayment), 200, null);
@@ -160,17 +161,17 @@ public class PaymentServiceClass : IPaymentService
             // 4. Handle Success outcome: persist Pending -> confirm with OrderService -> update to Successful
             var payment = await UpsertPaymentAsync(
                 existing,
-                request.OrderId,
+                orderId,
                 order.TotalAmount,
                 paymentMethod,
                 PaymentStatuses.Pending);
 
             if (payment == null)
             {
-                return Failure<PaymentResponseDto>(409, $"Concurrent payment update conflict for Order {request.OrderId}.");
+                return Failure<PaymentResponseDto>(409, $"Concurrent payment update conflict for Order {orderId}.");
             }
 
-            var confirmResult = await _orderServiceClient.ConfirmOrderPaymentAsync(request.OrderId);
+            var confirmResult = await _orderServiceClient.ConfirmOrderPaymentAsync(orderId);
             if (!confirmResult.IsSuccess)
             {
                 if (confirmResult.IsCancelledOrder)
@@ -181,7 +182,7 @@ public class PaymentServiceClass : IPaymentService
                     await _paymentRepository.UpdateAsync(payment);
 
                     return Failure<PaymentResponseDto>(409,
-                        $"Order {request.OrderId} was cancelled before payment confirmation. Cancelled order cannot be reactivated.");
+                        $"Order {orderId} was cancelled before payment confirmation. Cancelled order cannot be reactivated.");
                 }
 
                 // Compensation: revert Pending payment to Failed if OrderService verification failed

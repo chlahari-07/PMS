@@ -20,7 +20,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Pharmacy Management - SaleReport Service API",
         Version = "v1",
-        Description = "Microservice for Sales Summary, Top-Selling Analytics, Pending Payments & PDF/Excel Downloads"
+        Description = "Microservice for Sales Summary, Top-Selling Analytics & PDF/Excel Downloads"
     });
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -50,19 +50,18 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "ConnectionStrings:DefaultConnection is missing. Please configure a valid SQL Server connection string.");
+}
+
 builder.Services.AddDbContext<SaleReportDbContext>(options =>
 {
-    if (!string.IsNullOrEmpty(connectionString))
+    options.UseSqlServer(connectionString, sqlOptions =>
     {
-        options.UseSqlServer(connectionString, sqlOptions =>
-        {
-            sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        });
-    }
-    else
-    {
-        options.UseInMemoryDatabase("Pharmacy_SaleReportDB");
-    }
+        sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+    });
 });
 
 builder.Services.AddPharmacyJwtAuthentication(builder.Configuration);
@@ -76,21 +75,21 @@ var orderServiceUrl = builder.Configuration["ServiceUrls:OrderService"] ?? "http
 builder.Services.AddHttpClient<IOrderDataClient, OrderDataClient>(client =>
 {
     client.BaseAddress = new Uri(orderServiceUrl);
-    client.Timeout = TimeSpan.FromSeconds(10);
+    client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 var inventoryServiceUrl = builder.Configuration["ServiceUrls:InventoryService"] ?? "http://localhost:5002";
 builder.Services.AddHttpClient<IInventoryDataClient, InventoryDataClient>(client =>
 {
     client.BaseAddress = new Uri(inventoryServiceUrl);
-    client.Timeout = TimeSpan.FromSeconds(10);
+    client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 var paymentServiceUrl = builder.Configuration["ServiceUrls:PaymentService"] ?? "http://localhost:5004";
 builder.Services.AddHttpClient<IPaymentDataClient, PaymentDataClient>(client =>
 {
     client.BaseAddress = new Uri(paymentServiceUrl);
-    client.Timeout = TimeSpan.FromSeconds(10);
+    client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 var app = builder.Build();
@@ -117,16 +116,20 @@ using (var scope = app.Services.CreateScope())
 app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+if (app.Environment.IsDevelopment())
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "SaleReport Service API v1");
-    c.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "SaleReport Service API v1");
+        c.RoutePrefix = "swagger";
+    });
+}
 
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health", () => Results.Ok(new { status = "Healthy", service = "SaleReportService" })).ExcludeFromDescription();
 app.MapControllers();
 
 app.Run();

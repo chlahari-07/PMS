@@ -7,10 +7,29 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
 
-// Add HttpClient for aggregating downstream Swagger JSON documents on the backend
+// Configure CORS for production/external frontend origins when configured
+var allowedCorsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+if (allowedCorsOrigins.Length > 0)
+{
+    builder.Services.AddCors(options =>
+    {
+        options.AddPolicy("GatewayCors", policy =>
+        {
+            policy.WithOrigins(allowedCorsOrigins)
+                  .AllowAnyHeader()
+                  .AllowAnyMethod();
+        });
+    });
+}
+
+// Add HttpClient for aggregating downstream Swagger JSON documents and readiness probes
 builder.Services.AddHttpClient("SwaggerAggregator", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddHttpClient("HealthProbe", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
 });
 
 // Add Swagger / OpenAPI for API Gateway
@@ -54,6 +73,10 @@ var app = builder.Build();
 
 // Serve JavaScript helper (auto-authorize JWT on login) from wwwroot
 app.UseStaticFiles();
+if (allowedCorsOrigins.Length > 0)
+{
+    app.UseCors("GatewayCors");
+}
 
 // Unified Swagger JSON aggregation endpoint (fetches from 5001-5005 on backend and rewrites servers to port 5000)
 var swaggerServiceTargets = new Dictionary<string, (string DisplayName, string ClusterId, string FallbackBaseUrl)>(StringComparer.OrdinalIgnoreCase)
@@ -118,20 +141,23 @@ app.MapGet("/swagger-docs/{service}/v1/swagger.json", async (
     }
 }).ExcludeFromDescription();
 
-// Enable Unified Swagger UI at http://localhost:5000/swagger displaying all five microservices
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+// Enable Unified Swagger UI at http://localhost:5000/swagger in Development
+if (app.Environment.IsDevelopment())
 {
-    c.SwaggerEndpoint("/swagger-docs/auth/v1/swagger.json", "AuthService");
-    c.SwaggerEndpoint("/swagger-docs/inventory/v1/swagger.json", "InventoryService");
-    c.SwaggerEndpoint("/swagger-docs/orders/v1/swagger.json", "OrderService");
-    c.SwaggerEndpoint("/swagger-docs/payments/v1/swagger.json", "PaymentService");
-    c.SwaggerEndpoint("/swagger-docs/salereports/v1/swagger.json", "SaleReportService");
-    c.RoutePrefix = "swagger";
-    c.InjectJavascript("/swagger-auth.js");
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger-docs/auth/v1/swagger.json", "AuthService");
+        c.SwaggerEndpoint("/swagger-docs/inventory/v1/swagger.json", "InventoryService");
+        c.SwaggerEndpoint("/swagger-docs/orders/v1/swagger.json", "OrderService");
+        c.SwaggerEndpoint("/swagger-docs/payments/v1/swagger.json", "PaymentService");
+        c.SwaggerEndpoint("/swagger-docs/salereports/v1/swagger.json", "SaleReportService");
+        c.RoutePrefix = "swagger";
+        c.InjectJavascript("/swagger-auth.js");
+    });
 
-app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
+    app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
+}
 
 // Gateway Health endpoints
 app.MapGet("/health/live", () => Results.Ok(new
@@ -141,13 +167,42 @@ app.MapGet("/health/live", () => Results.Ok(new
     timestamp = DateTime.UtcNow
 }));
 
-app.MapGet("/health/ready", () => Results.Ok(new
+app.MapGet("/health/ready", async (
+    IHttpClientFactory httpClientFactory,
+    IConfiguration configuration,
+    CancellationToken cancellationToken) =>
 {
-    status = "Ready",
-    service = "ApiGateway",
-    routingLayer = "YARP",
-    timestamp = DateTime.UtcNow
-}));
+    var client = httpClientFactory.CreateClient("HealthProbe");
+    var checks = await Task.WhenAll(swaggerServiceTargets.Select(async kvp =>
+    {
+        var baseUrl = configuration[$"ReverseProxy:Clusters:{kvp.Value.ClusterId}:Destinations:destination1:Address"]
+                      ?? kvp.Value.FallbackBaseUrl;
+        var healthUrl = $"{baseUrl.TrimEnd('/')}/health";
+        try
+        {
+            using var resp = await client.GetAsync(healthUrl, cancellationToken);
+            return (Service: kvp.Value.DisplayName, Healthy: resp.IsSuccessStatusCode, Status: (int)resp.StatusCode);
+        }
+        catch
+        {
+            return (Service: kvp.Value.DisplayName, Healthy: false, Status: 503);
+        }
+    }));
+
+    var allHealthy = checks.All(c => c.Healthy);
+    var payload = new
+    {
+        status = allHealthy ? "Ready" : "Degraded",
+        service = "ApiGateway",
+        routingLayer = "YARP",
+        timestamp = DateTime.UtcNow,
+        dependencies = checks.ToDictionary(c => c.Service, c => c.Healthy ? "Healthy" : $"Unhealthy ({c.Status})")
+    };
+
+    return allHealthy
+        ? Results.Ok(payload)
+        : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+});
 
 // Map YARP Reverse Proxy routes
 app.MapReverseProxy();

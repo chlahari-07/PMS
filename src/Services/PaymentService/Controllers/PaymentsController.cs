@@ -21,7 +21,7 @@ public class PaymentsController : ControllerBase
     }
 
     /// <summary>
-    /// Simulate payment (Success or Failure) and handle retries on the same OrderId (Doctor only)
+    /// Simulate payment (Success or Failure) for the logged-in doctor's current unpaid Pending order (Doctor only)
     /// </summary>
     [Authorize(Roles = UserRoles.Doctor)]
     [HttpPost("simulate")]

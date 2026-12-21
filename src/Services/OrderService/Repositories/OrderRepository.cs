@@ -13,6 +13,7 @@ public interface IOrderRepository
 
     Task<IEnumerable<Order>> GetAllOrdersAsync();
     Task<IEnumerable<Order>> GetOrdersByDoctorIdAsync(int doctorId);
+    Task<Order?> GetCurrentPendingOrderByDoctorIdAsync(int doctorId);
     Task<IEnumerable<Order>> GetOrdersByStatusAsync(string orderStatus);
     Task<Order?> GetOrderByIdAsync(int orderId);
     Task<Order> CreateOrderAsync(Order order);
@@ -70,6 +71,18 @@ public class OrderRepository : IOrderRepository
             .Where(o => o.DoctorID == doctorId && o.OrderStatus != OrderStatuses.Cart)
             .OrderByDescending(o => o.OrderDate)
             .ToListAsync();
+    }
+
+    public async Task<Order?> GetCurrentPendingOrderByDoctorIdAsync(int doctorId)
+    {
+        return await _context.Orders
+            .Include(o => o.OrderItems)
+            .Where(o => o.DoctorID == doctorId &&
+                        o.OrderStatus == OrderStatuses.Pending &&
+                        o.PaymentStatus != PaymentStatuses.Successful)
+            .OrderByDescending(o => o.OrderDate)
+            .ThenByDescending(o => o.OrderId)
+            .FirstOrDefaultAsync();
     }
 
     public async Task<IEnumerable<Order>> GetOrdersByStatusAsync(string orderStatus)
