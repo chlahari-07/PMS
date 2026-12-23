@@ -1,0 +1,78 @@
+<div class="shell" [class.sidebar-open]="mobileMenuOpen()" [class.sidebar-collapsed]="sidebarCollapsed()">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">Rx</div>
+      <div style="flex: 1; min-width: 0;">
+        <div class="brand-name">PharmaCare</div>
+        <div class="brand-sub">Management System</div>
+      </div>
+      <button
+        type="button"
+        class="sidebar-close-btn"
+        aria-label="Close sidebar"
+        title="Close sidebar"
+        (click)="closeSidebar()"
+      >
+        ✕
+      </button>
+    </div>
+
+    <nav class="nav-list">
+      @for (item of navItems(); track item.route) {
+        <a
+          class="nav-item"
+          [routerLink]="item.route"
+          routerLinkActive="active"
+          (click)="mobileMenuOpen.set(false)"
+        >
+          <span>{{ item.label }}</span>
+          @if (item.badge && item.badge() > 0) {
+            <span class="nav-badge">{{ item.badge() }}</span>
+          }
+        </a>
+      }
+    </nav>
+
+    <div class="sidebar-footer">
+      <a
+        class="user-card"
+        [routerLink]="profileRoute()"
+        routerLinkActive="active-profile"
+        (click)="mobileMenuOpen.set(false)"
+        title="View Profile"
+      >
+        <div class="user-avatar">{{ userInitials() }}</div>
+        <div class="user-meta">
+          <div class="user-name">{{ authService.session()?.name }}</div>
+          <div class="user-role">{{ authService.userRole() }}</div>
+        </div>
+      </a>
+      <button type="button" class="btn-logout" (click)="authService.logout()">Sign Out</button>
+    </div>
+  </aside>
+
+  @if (mobileMenuOpen()) {
+    <div class="mobile-overlay" (click)="mobileMenuOpen.set(false)"></div>
+  }
+
+  <div class="main-area">
+    <header class="topbar">
+      <button
+        type="button"
+        class="menu-toggle"
+        aria-label="Toggle navigation"
+        title="Toggle sidebar"
+        (click)="toggleSidebar()"
+      >
+        ☰
+      </button>
+      <div class="topbar-right">
+        <span class="role-pill">{{ authService.userRole() }} Portal</span>
+      </div>
+    </header>
+
+    <main class="content">
+      <router-outlet />
+    </main>
+  </div>
+</div>

@@ -1,0 +1,22 @@
+.cart-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--slate-200);
+}
+.cart-total-box {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+.cart-total {
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--primary);
+  margin-left: 0.5rem;
+}

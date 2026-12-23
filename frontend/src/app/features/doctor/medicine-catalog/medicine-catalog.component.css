@@ -1,0 +1,56 @@
+.drug-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 1rem;
+}
+.drug-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.drug-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.drug-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.drug-price {
+  font-size: 1.1rem;
+  font-weight: 800;
+  color: var(--primary);
+  margin-top: 0.15rem;
+}
+.drug-desc {
+  margin: 0;
+  color: var(--slate-600);
+  font-size: 0.85rem;
+  min-height: 2.4em;
+}
+.drug-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--slate-500);
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--slate-200);
+}
+.drug-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+.qty-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.qty-input {
+  width: 72px;
+  padding: 0.35rem 0.5rem;
+}

@@ -1,0 +1,74 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Shopping Cart</h1>
+    <p class="page-subtitle">Review quantities before checking out</p>
+  </div>
+  <a routerLink="/doctor/medicines" class="btn btn-secondary">Continue Browsing</a>
+</div>
+
+@if (loading()) {
+  <div class="card loading-state">Loading your cart...</div>
+} @else if (!cart() || cart()!.items.length === 0) {
+  <div class="card empty-state">
+    <p>Your shopping cart is empty.</p>
+    <a routerLink="/doctor/medicines" class="btn btn-primary mt-1">Browse Medicines</a>
+  </div>
+} @else {
+  <div class="card">
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Medicine</th>
+            <th>Unit Price</th>
+            <th>Quantity</th>
+            <th>Subtotal</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (item of cart()!.items; track item.cartItemId) {
+            <tr>
+              <td><strong>{{ item.drugName }}</strong></td>
+              <td>{{ item.unitPrice | currency:'INR' }}</td>
+              <td>
+                <div style="display: flex; gap: 0.4rem; align-items: center;">
+                  <input
+                    type="number"
+                    class="form-control"
+                    style="width: 80px;"
+                    min="1"
+                    max="1000"
+                    [ngModel]="item.quantity"
+                    (ngModelChange)="updateQuantity(item, $event)"
+                  />
+                </div>
+              </td>
+              <td><strong>{{ item.subTotal | currency:'INR' }}</strong></td>
+              <td class="text-right">
+                <button type="button" class="btn btn-danger btn-sm" (click)="removeItem(item)">
+                  Remove
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <div class="cart-summary">
+      <button type="button" class="btn btn-secondary" (click)="clearCart()" [disabled]="submitting()">
+        Clear Cart
+      </button>
+      <div class="cart-total-box">
+        <div>
+          <span class="text-muted">Total Amount:</span>
+          <span class="cart-total">{{ cart()!.totalAmount | currency:'INR' }}</span>
+        </div>
+        <button type="button" class="btn btn-primary" (click)="checkout()" [disabled]="submitting()">
+          {{ submitting() ? 'Creating Order...' : 'Proceed to Checkout' }}
+        </button>
+      </div>
+    </div>
+  </div>
+}

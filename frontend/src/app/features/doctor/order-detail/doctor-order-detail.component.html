@@ -1,0 +1,60 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Order Details</h1>
+    <p class="page-subtitle">Line items and payment status</p>
+  </div>
+  <a routerLink="/doctor/orders" class="btn btn-secondary">← Back to Orders</a>
+</div>
+
+@if (loading()) {
+  <div class="card loading-state">Loading order details...</div>
+} @else if (errorMsg()) {
+  <div class="alert alert-error">{{ errorMsg() }}</div>
+} @else if (order(); as o) {
+  <div class="card mb-2">
+    <div class="card-header">
+      <h2 class="card-title">Order #{{ o.orderId }}</h2>
+      <div style="display: flex; gap: 0.4rem;">
+        <app-status-badge [status]="o.orderStatus" />
+        <app-status-badge [status]="o.paymentStatus" />
+      </div>
+    </div>
+
+    <div class="summary-strip">
+      <div><span class="text-muted">Order Date:</span> <strong>{{ o.orderDate | date:'medium' }}</strong></div>
+      <div><span class="text-muted">Total Amount:</span> <strong>{{ o.totalAmount | currency:'INR' }}</strong></div>
+      @if (paymentStatus(); as ps) {
+        <div><span class="text-muted">Payment Method:</span> <strong>{{ ps.paymentMethod }}</strong></div>
+      }
+    </div>
+
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Medicine</th>
+            <th>Quantity</th>
+            <th>Unit Price</th>
+            <th>Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (item of o.orderItems; track item.orderItemId) {
+            <tr>
+              <td><strong>{{ item.drugName }}</strong></td>
+              <td>{{ item.quantity }}</td>
+              <td>{{ item.unitPrice | currency:'INR' }}</td>
+              <td><strong>{{ item.subTotal | currency:'INR' }}</strong></td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    @if (o.orderStatus === 'Pending') {
+      <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end;">
+        <a routerLink="/doctor/checkout" class="btn btn-primary">Complete or Cancel Payment</a>
+      </div>
+    }
+  </div>
+}

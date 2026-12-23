@@ -1,0 +1,71 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Medicine Details</h1>
+    <p class="page-subtitle">Detailed specification and stock availability</p>
+  </div>
+  <a routerLink="/doctor/medicines" class="btn btn-secondary">← Back to Catalog</a>
+</div>
+
+@if (loading()) {
+  <div class="card loading-state">Loading medicine details...</div>
+} @else if (errorMsg()) {
+  <div class="alert alert-error">{{ errorMsg() }}</div>
+} @else if (drug(); as d) {
+  <div class="card">
+    <div class="detail-top">
+      <div>
+        <h2>{{ d.drugName }}</h2>
+        <div class="detail-price">{{ d.price | currency:'INR' }}</div>
+      </div>
+      @if (d.isExpired) {
+        <app-status-badge status="Expired" />
+      } @else if (!d.isAvailable || d.quantity === 0) {
+        <app-status-badge status="Unavailable" />
+      } @else {
+        <app-status-badge status="Available" />
+      }
+    </div>
+
+    <p class="detail-desc">{{ d.description || 'No additional description available.' }}</p>
+
+    <div class="detail-grid">
+      <div class="detail-item">
+        <span class="detail-label">Drug ID</span>
+        <span>#{{ d.drugId }}</span>
+      </div>
+      <div class="detail-item">
+        <span class="detail-label">Available Stock</span>
+        <span>{{ d.quantity }} units</span>
+      </div>
+      <div class="detail-item">
+        <span class="detail-label">Manufacturing Date</span>
+        <span>{{ d.manufacturingDate | date:'mediumDate' }}</span>
+      </div>
+      <div class="detail-item">
+        <span class="detail-label">Expiry Date</span>
+        <span>{{ d.expiryDate | date:'mediumDate' }}</span>
+      </div>
+    </div>
+
+    <div class="detail-actions">
+      <input
+        type="number"
+        class="form-control"
+        style="width: 100px;"
+        min="1"
+        [max]="d.quantity || 1"
+        [(ngModel)]="quantity"
+        [disabled]="!d.isAvailable || d.isExpired || d.quantity === 0"
+      />
+      <button
+        type="button"
+        class="btn btn-primary"
+        [disabled]="!d.isAvailable || d.isExpired || d.quantity === 0 || adding()"
+        (click)="addToCart(d)"
+      >
+        {{ adding() ? 'Adding...' : 'Add to Cart' }}
+      </button>
+      <a routerLink="/doctor/cart" class="btn btn-secondary">Go to Cart</a>
+    </div>
+  </div>
+}

@@ -1,0 +1,144 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Drug Management</h1>
+    <p class="page-subtitle">Add, edit, search, and remove medicines in the catalog</p>
+  </div>
+  <button type="button" class="btn btn-primary" (click)="openCreate()">+ Add Drug</button>
+</div>
+
+<div class="card mb-2">
+  <div class="toolbar" style="margin-bottom: 0;">
+    <input
+      type="text"
+      class="form-control search-input"
+      placeholder="Search drugs by name..."
+      [(ngModel)]="searchTerm"
+      (keyup.enter)="onSearch()"
+    />
+    <button type="button" class="btn btn-secondary" (click)="onSearch()">Search</button>
+    @if (searchTerm) {
+      <button type="button" class="btn btn-secondary" (click)="resetSearch()">Reset</button>
+    }
+  </div>
+</div>
+
+<div class="card">
+  @if (loading()) {
+    <div class="loading-state">Loading drugs...</div>
+  } @else if (drugs().length === 0) {
+    <div class="empty-state">No drugs found.</div>
+  } @else {
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Price</th>
+            <th>Stock</th>
+            <th>Min Stock</th>
+            <th>Expiry Date</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (d of drugs(); track d.drugId) {
+            <tr>
+              <td>#{{ d.drugId }}</td>
+              <td><strong>{{ d.drugName }}</strong></td>
+              <td>{{ d.price | currency:'INR' }}</td>
+              <td>{{ d.quantity }}</td>
+              <td>{{ d.minimumStockQuantity }}</td>
+              <td>{{ d.expiryDate | date:'mediumDate' }}</td>
+              <td>
+                @if (d.isExpired) {
+                  <app-status-badge status="Expired" />
+                } @else if (d.isLowStock) {
+                  <app-status-badge status="Low Stock" />
+                } @else if (!d.isAvailable) {
+                  <app-status-badge status="Unavailable" />
+                } @else {
+                  <app-status-badge status="Available" />
+                }
+              </td>
+              <td>
+                <div class="actions-cell">
+                  <button type="button" class="btn btn-secondary btn-sm" (click)="openEdit(d)">Edit</button>
+                  <button type="button" class="btn btn-danger btn-sm" (click)="deleteDrug(d)">Delete</button>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</div>
+
+@if (modalOpen()) {
+  <div class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 class="card-title">{{ editingDrug() ? 'Edit Drug' : 'Add New Drug' }}</h2>
+        <button type="button" class="btn btn-secondary btn-sm" (click)="closeModal()">✕</button>
+      </div>
+
+      @if (formError()) {
+        <div class="alert alert-error">{{ formError() }}</div>
+      }
+
+      <form [formGroup]="form" (ngSubmit)="saveDrug()">
+        <div class="form-group">
+          <label class="form-label">Drug Name</label>
+          <input type="text" class="form-control" formControlName="drugName" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Description</label>
+          <input type="text" class="form-control" formControlName="description" />
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label">Selling Price (INR)</label>
+            <input type="number" step="0.01" class="form-control" formControlName="price" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Quantity</label>
+            <input type="number" class="form-control" formControlName="quantity" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Min Stock Quantity</label>
+            <input type="number" class="form-control" formControlName="minimumStockQuantity" />
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label">Manufacturing Date</label>
+            <input type="date" class="form-control" formControlName="manufacturingDate" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Expiry Date</label>
+            <input type="date" class="form-control" formControlName="expiryDate" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: 600;">
+            <input type="checkbox" formControlName="isAvailable" />
+            Available for ordering
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" (click)="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" [disabled]="saving()">
+            {{ saving() ? 'Saving...' : 'Save Drug' }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+}

@@ -1,0 +1,45 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">My Profile</h1>
+    <p class="page-subtitle">Your registered account details</p>
+  </div>
+</div>
+
+@if (loading()) {
+  <div class="card loading-state">Loading profile...</div>
+} @else if (errorMsg()) {
+  <div class="alert alert-error">{{ errorMsg() }}</div>
+} @else if (profile(); as p) {
+  <div class="card" style="max-width: 640px;">
+    <div class="profile-head">
+      <div class="profile-avatar">{{ p.name.charAt(0).toUpperCase() }}</div>
+      <div>
+        <h2 style="margin-bottom: 0.25rem;">{{ p.name }}</h2>
+        <app-status-badge [status]="p.isActive ? 'Active' : 'Inactive'" />
+      </div>
+    </div>
+
+    <div class="profile-grid">
+      <div class="profile-row">
+        <span class="text-muted">User ID</span>
+        <strong>#{{ p.userId }}</strong>
+      </div>
+      <div class="profile-row">
+        <span class="text-muted">Email</span>
+        <strong>{{ p.email }}</strong>
+      </div>
+      <div class="profile-row">
+        <span class="text-muted">Phone Number</span>
+        <strong>{{ p.phoneNumber }}</strong>
+      </div>
+      <div class="profile-row">
+        <span class="text-muted">Role</span>
+        <strong>{{ p.role }}</strong>
+      </div>
+      <div class="profile-row">
+        <span class="text-muted">Joined On</span>
+        <strong>{{ p.createdDate | date:'mediumDate' }}</strong>
+      </div>
+    </div>
+  </div>
+}

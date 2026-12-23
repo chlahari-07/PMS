@@ -1,0 +1,81 @@
+<div class="auth-page">
+  <div class="auth-card">
+    <div class="auth-header">
+      <div class="auth-logo">Rx</div>
+      <h1>Doctor Registration</h1>
+      <p>Create your PharmaCare Doctor account</p>
+    </div>
+
+    @if (errorMsg()) {
+      <div class="alert alert-error">{{ errorMsg() }}</div>
+    }
+
+    <form [formGroup]="form" (ngSubmit)="onSubmit()">
+      <div class="form-group">
+        <label class="form-label" for="name">Full Name</label>
+        <input
+          id="name"
+          type="text"
+          class="form-control"
+          formControlName="name"
+          placeholder="Dr. Ananya Sharma"
+        />
+        @if (form.controls.name.touched && form.controls.name.invalid) {
+          <span class="form-error">3–100 letters with single spaces only (no digits or symbols).</span>
+        }
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="email">Email Address</label>
+        <input
+          id="email"
+          type="email"
+          class="form-control"
+          formControlName="email"
+          placeholder="name@pharmacy.com"
+        />
+        @if (form.controls.email.touched && form.controls.email.hasError('allowedDomain')) {
+          <span class="form-error">Allowed domains: pharmacy.com, gmail.com, yahoo.com, capgemini.com, outlook.com.</span>
+        } @else if (form.controls.email.touched && form.controls.email.invalid) {
+          <span class="form-error">Enter a valid email address (max 150 chars).</span>
+        }
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="phoneNumber">Phone Number</label>
+        <input
+          id="phoneNumber"
+          type="tel"
+          class="form-control"
+          formControlName="phoneNumber"
+          placeholder="9876543210"
+        />
+        @if (form.controls.phoneNumber.touched && form.controls.phoneNumber.invalid) {
+          <span class="form-error">Enter a valid 10-digit Indian mobile number starting with 6–9.</span>
+        }
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="password">Password</label>
+        <input
+          id="password"
+          type="password"
+          class="form-control"
+          formControlName="password"
+          placeholder="Min 8 chars, upper, lower, digit, symbol"
+        />
+        @if (form.controls.password.touched && form.controls.password.invalid) {
+          <span class="form-error">8–64 chars with uppercase, lowercase, digit, special character, and no spaces.</span>
+        }
+      </div>
+
+      <button type="submit" class="btn btn-primary auth-submit" [disabled]="loading()">
+        {{ loading() ? 'Creating account...' : 'Register' }}
+      </button>
+    </form>
+
+    <div class="auth-footer">
+      Already registered? <a routerLink="/login">Sign in</a>
+    </div>
+  </div>
+</div>

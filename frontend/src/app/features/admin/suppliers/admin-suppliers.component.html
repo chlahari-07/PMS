@@ -1,0 +1,88 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Supplier Management</h1>
+    <p class="page-subtitle">Manage pharmaceutical suppliers and contact details</p>
+  </div>
+  <button type="button" class="btn btn-primary" (click)="openCreate()">+ Add Supplier</button>
+</div>
+
+<div class="card">
+  @if (loading()) {
+    <div class="loading-state">Loading suppliers...</div>
+  } @else if (suppliers().length === 0) {
+    <div class="empty-state">No suppliers registered yet.</div>
+  } @else {
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Supplier Name</th>
+            <th>Email</th>
+            <th>Phone</th>
+            <th>Address</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (s of suppliers(); track s.supplierId) {
+            <tr>
+              <td>#{{ s.supplierId }}</td>
+              <td><strong>{{ s.supplierName }}</strong></td>
+              <td>{{ s.email }}</td>
+              <td>{{ s.phoneNumber }}</td>
+              <td>{{ s.address }}</td>
+              <td>
+                <div class="actions-cell">
+                  <button type="button" class="btn btn-secondary btn-sm" (click)="openEdit(s)">Edit</button>
+                  <button type="button" class="btn btn-danger btn-sm" (click)="deleteSupplier(s)">Delete</button>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</div>
+
+@if (modalOpen()) {
+  <div class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 class="card-title">{{ editingSupplier() ? 'Edit Supplier' : 'Add Supplier' }}</h2>
+        <button type="button" class="btn btn-secondary btn-sm" (click)="modalOpen.set(false)">✕</button>
+      </div>
+
+      @if (formError()) {
+        <div class="alert alert-error">{{ formError() }}</div>
+      }
+
+      <form [formGroup]="form" (ngSubmit)="saveSupplier()">
+        <div class="form-group">
+          <label class="form-label">Supplier Name</label>
+          <input type="text" class="form-control" formControlName="supplierName" placeholder="MedLife Pharma" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Email</label>
+          <input type="email" class="form-control" formControlName="email" placeholder="orders@medlife.com" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Phone Number (10 digits starting with 6–9)</label>
+          <input type="tel" class="form-control" formControlName="phoneNumber" placeholder="9876543210" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Address</label>
+          <textarea rows="2" class="form-control" formControlName="address"></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" (click)="modalOpen.set(false)">Cancel</button>
+          <button type="submit" class="btn btn-primary" [disabled]="saving()">
+            {{ saving() ? 'Saving...' : 'Save Supplier' }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+}

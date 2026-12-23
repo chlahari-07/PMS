@@ -1,0 +1,68 @@
+<div class="page-header">
+  <div>
+    <h1 class="page-title">User Management</h1>
+    <p class="page-subtitle">View registered Admin and Doctor accounts and validate Doctors</p>
+  </div>
+</div>
+
+<div class="card mb-2">
+  <div class="toolbar" style="margin-bottom: 0;">
+    <input
+      type="text"
+      class="form-control search-input"
+      placeholder="Filter by name or email..."
+      [ngModel]="searchTerm()"
+      (ngModelChange)="searchTerm.set($event)"
+    />
+    <select class="form-control" style="max-width: 180px;" [ngModel]="roleFilter()" (ngModelChange)="roleFilter.set($event)">
+      <option value="All">All Roles</option>
+      <option value="Doctor">Doctors</option>
+      <option value="Admin">Admins</option>
+    </select>
+  </div>
+</div>
+
+<div class="card">
+  @if (loading()) {
+    <div class="loading-state">Loading users...</div>
+  } @else if (filteredUsers().length === 0) {
+    <div class="empty-state">No users found.</div>
+  } @else {
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Phone</th>
+            <th>Role</th>
+            <th>Status</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (u of filteredUsers(); track u.userId) {
+            <tr>
+              <td>#{{ u.userId }}</td>
+              <td><strong>{{ u.name }}</strong></td>
+              <td>{{ u.email }}</td>
+              <td>{{ u.phoneNumber }}</td>
+              <td><span class="badge badge-info">{{ u.role }}</span></td>
+              <td><app-status-badge [status]="u.isActive ? 'Active' : 'Inactive'" /></td>
+              <td>{{ u.createdDate | date:'mediumDate' }}</td>
+              <td>
+                @if (u.role === 'Doctor') {
+                  <button type="button" class="btn btn-secondary btn-sm" (click)="validateDoctor(u)">
+                    Validate Doctor
+                  </button>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</div>
